@@ -8211,7 +8211,7 @@ yyjson_api_inline bool yyjson_ptr_ctx_append(yyjson_ptr_ctx *ctx,
     ctn = ctx->ctn;
 
     if (yyjson_mut_is_obj(ctn)) {
-        if (!key) return false;
+        if (!yyjson_mut_is_str(key)) return false;
         key->next = val;
         pre_key = ctx->pre;
         if (unsafe_yyjson_get_len(ctn) == 0) {

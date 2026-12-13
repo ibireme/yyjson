@@ -2900,6 +2900,19 @@ static void test_ptr_ctx(void) {
     });
 
     // ---------------------------------
+    // invalid param (non-string key)
+    test_ctx_op((ptr_data){
+        .op = PTR_OP_ADD,
+        .src = "{\"a\":1}",
+        .ptr = "/b",
+        .key = "[1]",
+        .val = "2",
+        .dst = "{\"a\":1}",
+        .ctn = "{\"a\":1}",
+        .err = 1,
+    });
+
+    // ---------------------------------
     // no ctx.ctn
     test_ctx_op((ptr_data){
         .op = PTR_OP_ADD,
