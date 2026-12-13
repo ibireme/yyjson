@@ -2347,10 +2347,12 @@ static void *pool_malloc(void *ctx_ptr, usize size) {
 }
 
 static void pool_free(void *ctx_ptr, void *ptr) {
-    /* assert(ptr != NULL) */
     pool_ctx *ctx = (pool_ctx *)ctx_ptr;
-    pool_chunk *cur = ((pool_chunk *)ptr) - 1;
-    pool_chunk *prev = NULL, *next = ctx->free_list;
+    pool_chunk *cur, *prev = NULL, *next;
+    if (unlikely(!ptr)) return;
+
+    cur = ((pool_chunk *)ptr) - 1;
+    next = ctx->free_list;
 
     while (next && next < cur) {
         prev = next;
@@ -2374,13 +2376,15 @@ static void pool_free(void *ctx_ptr, void *ptr) {
 
 static void *pool_realloc(void *ctx_ptr, void *ptr,
                           usize old_size, usize size) {
-    /* assert(ptr != NULL && size != 0 && old_size < size) */
+    /* assert(size != 0) */
     pool_ctx *ctx = (pool_ctx *)ctx_ptr;
-    pool_chunk *cur = ((pool_chunk *)ptr) - 1, *prev, *next, *tmp;
+    pool_chunk *cur, *prev, *next, *tmp;
+    if (unlikely(!ptr)) return pool_malloc(ctx_ptr, size);
 
     /* check size */
     if (unlikely(size >= ctx->size)) return NULL;
     pool_size_align(&size);
+    cur = ((pool_chunk *)ptr) - 1;
     if (unlikely(cur->size >= size)) return ptr;
 
     /* find next and prev chunk */
@@ -2534,11 +2538,13 @@ static void *dyn_malloc(void *ctx_ptr, usize size) {
 
 static void *dyn_realloc(void *ctx_ptr, void *ptr,
                           usize old_size, usize size) {
-    /* assert(ptr != NULL && size != 0 && old_size < size) */
+    /* assert(size != 0) */
     const yyjson_alc def = YYJSON_DEFAULT_ALC;
     dyn_ctx *ctx = (dyn_ctx *)ctx_ptr;
-    dyn_chunk *new_chunk, *chunk = (dyn_chunk *)ptr - 1;
+    dyn_chunk *new_chunk, *chunk;
+    if (unlikely(!ptr)) return dyn_malloc(ctx_ptr, size);
     if (unlikely(!dyn_size_align(&size))) return NULL;
+    chunk = (dyn_chunk *)ptr - 1;
     if (chunk->size >= size) return ptr;
 
     dyn_chunk_list_remove(&ctx->used_list, chunk);
@@ -2552,10 +2558,11 @@ static void *dyn_realloc(void *ctx_ptr, void *ptr,
 }
 
 static void dyn_free(void *ctx_ptr, void *ptr) {
-    /* assert(ptr != NULL) */
     dyn_ctx *ctx = (dyn_ctx *)ctx_ptr;
-    dyn_chunk *chunk = (dyn_chunk *)ptr - 1, *prev;
+    dyn_chunk *chunk, *prev;
+    if (unlikely(!ptr)) return;
 
+    chunk = (dyn_chunk *)ptr - 1;
     dyn_chunk_list_remove(&ctx->used_list, chunk);
     for (prev = &ctx->free_list; prev; prev = prev->next) {
         if (!prev->next || prev->next->size >= chunk->size) {
