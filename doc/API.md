@@ -564,6 +564,11 @@ printf("%s\n", json);
 free(json);
 ```
 
+To keep a short array or object on one line inside a pretty-printed document,
+call `yyjson_mut_set_dense(arr, true)` before writing. For example, this formats
+the array above as `[ 1, 2, 3 ]`. Nested containers inherit the setting.
+Pass `false` to clear it. Minified output ignores this setting.
+
 ## Write JSON to file
 The `path` is the output JSON file path. This should be a null-terminated string using the system's native encoding. If `path` is NULL or invalid, returns false. If the file is not empty, its content is discarded.<br/>
 The `doc/val` is the JSON document or root value. If it is NULL, returns false.<br/>

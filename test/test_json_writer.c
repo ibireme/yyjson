@@ -837,6 +837,21 @@ static void test_json_write(yyjson_alc *alc) {
     yyjson_mut_doc_free(doc);
 }
 
+#if !YYJSON_DISABLE_READER
+// Copy the document directly because parsing JSON discards formatting hints.
+static void validate_dense_write(yyjson_mut_doc *doc, yyjson_write_flag flg,
+                                 const char *expect) {
+    yyjson_doc *copy = yyjson_mut_doc_imut_copy(doc, NULL);
+    char *mut = yyjson_mut_write(doc, flg, NULL);
+    char *imut = yyjson_write(copy, flg, NULL);
+    yy_assert(mut && !strcmp(mut, expect));
+    yy_assert(imut && !strcmp(imut, expect));
+    free(mut);
+    free(imut);
+    yyjson_doc_free(copy);
+}
+#endif
+
 yy_test_case(test_json_writer) {
     // test read and roundtrip
     {
@@ -1149,6 +1164,38 @@ yy_test_case(test_json_writer) {
             yyjson_mut_doc_free(mdoc);
             yyjson_doc_free(doc);
         }
+    }
+
+    // Dense containers inherit formatting from a dense parent, but siblings
+    // resume the parent's normal indentation.
+    {
+        const char *input = "[{\"a\":[1,true,null,\"b\",{}]},[2]]";
+        yyjson_doc *doc = yyjson_read(input, strlen(input), 0);
+        yyjson_mut_doc *mdoc = yyjson_doc_mut_copy(doc, NULL);
+        yyjson_mut_val *root = yyjson_mut_doc_get_root(mdoc);
+        yyjson_mut_val *obj = yyjson_mut_arr_get_first(root);
+        yyjson_mut_val *arr = yyjson_mut_obj_get(obj, "a");
+        yyjson_write_flag pretty = YYJSON_WRITE_PRETTY_TWO_SPACES;
+
+        yy_assert(!yyjson_mut_set_dense(NULL, true));
+        yy_assert(!yyjson_mut_set_dense(yyjson_mut_arr_get_first(arr), true));
+        yy_assert(yyjson_mut_set_dense(obj, true));
+        validate_dense_write(mdoc, 0, input);
+        validate_dense_write(mdoc, pretty,
+            "[\n  { \"a\": [ 1, true, null, \"b\", {} ] },\n  [\n    2\n  ]\n]");
+        yy_assert(yyjson_mut_set_dense(obj, false));
+        yy_assert(yyjson_mut_set_dense(arr, true));
+        validate_dense_write(mdoc, YYJSON_WRITE_PRETTY_TABS,
+            "[\n\t{\n\t\t\"a\": [ 1, true, null, \"b\", {} ]\n\t},\n\t[\n\t\t2\n\t]\n]");
+        yy_assert(yyjson_mut_set_dense(root, true));
+        validate_dense_write(mdoc, pretty | YYJSON_WRITE_NEWLINE_AT_END,
+            "[ { \"a\": [ 1, true, null, \"b\", {} ] }, [ 2 ] ]\n");
+#if !YYJSON_DISABLE_NON_STANDARD
+        validate_dense_write(mdoc, pretty | YYJSON_WRITE_TRAILING_COMMAS,
+            "[ { \"a\": [ 1, true, null, \"b\", {}, ], }, [ 2, ], ]");
+#endif
+        yyjson_mut_doc_free(mdoc);
+        yyjson_doc_free(doc);
     }
 
     // test trailing commas

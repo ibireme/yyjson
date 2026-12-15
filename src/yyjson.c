@@ -9684,6 +9684,8 @@ static_inline u8 *write_root_pretty(const yyjson_val *root,
     yyjson_type val_type;
     usize ctn_len, ctn_len_tmp;
     bool ctn_obj, ctn_obj_tmp, is_key, no_indent;
+    /* Number of open containers from the outermost dense one. */
+    usize dense_depth;
     u8 *hdr, *cur, *end, *tmp;
     yyjson_write_ctx *ctx, *ctx_tmp;
     usize alc_len, alc_inc, ctx_len, ext_len, str_len, level;
@@ -9725,15 +9727,16 @@ doc_begin:
     ctn_obj = (val_type == YYJSON_TYPE_OBJ);
     ctn_len = unsafe_yyjson_get_len(val) << (u8)ctn_obj;
     *cur++ = (u8)('[' | ((u8)ctn_obj << 5));
-    *cur++ = '\n';
+    dense_depth = (val->tag & YYJSON_CONTAINER_DENSE) ? 1 : 0;
+    *cur++ = dense_depth ? ' ' : '\n';
     val++;
     level = 1;
 
 val_begin:
+    no_indent = dense_depth || (ctn_obj && (ctn_len & 1));
     val_type = unsafe_yyjson_get_type(val);
     if (val_type == YYJSON_TYPE_STR) {
         is_key = (bool)((u8)ctn_obj & (u8)~ctn_len);
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         str_len = unsafe_yyjson_get_len(val);
         str_ptr = (const u8 *)unsafe_yyjson_get_str(val);
         check_str_len(str_len);
@@ -9753,7 +9756,6 @@ val_begin:
         goto val_end;
     }
     if (val_type == YYJSON_TYPE_NUM) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         incr_len(FP_BUF_LEN + (no_indent ? 0 : level * 4));
         cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
         cur = write_num(cur, val, flg);
@@ -9764,7 +9766,6 @@ val_begin:
     }
     if ((val_type & (YYJSON_TYPE_ARR & YYJSON_TYPE_OBJ)) ==
                     (YYJSON_TYPE_ARR & YYJSON_TYPE_OBJ)) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         ctn_len_tmp = unsafe_yyjson_get_len(val);
         ctn_obj_tmp = (val_type == YYJSON_TYPE_OBJ);
         incr_len(2 * sizeof(*ctx) + (no_indent ? 0 : level * 4));
@@ -9792,14 +9793,16 @@ val_begin:
             ctn_obj = ctn_obj_tmp;
             cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
             level++;
+            if (dense_depth || (val->tag & YYJSON_CONTAINER_DENSE)) {
+                dense_depth++;
+            }
             *cur++ = (u8)('[' | ((u8)ctn_obj << 5));
-            *cur++ = '\n';
+            *cur++ = dense_depth ? ' ' : '\n';
             val++;
             goto val_begin;
         }
     }
     if (val_type == YYJSON_TYPE_BOOL) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         incr_len(16 + (no_indent ? 0 : level * 4));
         cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
         cur = write_bool(cur, unsafe_yyjson_get_bool(val));
@@ -9807,7 +9810,6 @@ val_begin:
         goto val_end;
     }
     if (val_type == YYJSON_TYPE_NULL) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         incr_len(16 + (no_indent ? 0 : level * 4));
         cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
         cur = write_null(cur);
@@ -9815,7 +9817,6 @@ val_begin:
         goto val_end;
     }
     if (val_type == YYJSON_TYPE_RAW) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         str_len = unsafe_yyjson_get_len(val);
         str_ptr = (const u8 *)unsafe_yyjson_get_str(val);
         check_str_len(str_len);
@@ -9829,6 +9830,8 @@ val_begin:
     goto fail_type;
 
 val_end:
+    /* Replace the newline after a comma, preserving the space after a key. */
+    if (dense_depth) cur[-1] = ' ';
     val++;
     ctn_len--;
     if (unlikely(ctn_len == 0)) goto ctn_end;
@@ -9840,16 +9843,18 @@ ctn_end:
 #endif
     if (likely(!trailing)) { /* remove the last comma */
         cur -= 2;
-        *cur++ = '\n';
+        *cur++ = dense_depth ? ' ' : '\n';
     }
-    incr_len(level * 4);
-    cur = write_indent(cur, --level, spaces, tabs);
+    incr_len(dense_depth ? 4 : level * 4);
+    level--;
+    if (dense_depth) dense_depth--;
+    else cur = write_indent(cur, level, spaces, tabs);
     *cur++ = (u8)(']' | ((u8)ctn_obj << 5));
     if (unlikely((u8 *)ctx >= end)) goto doc_end;
     yyjson_write_ctx_get(ctx++, &ctn_len, &ctn_obj);
     ctn_len--;
     *cur++ = ',';
-    *cur++ = '\n';
+    *cur++ = dense_depth ? ' ' : '\n';
     if (likely(ctn_len > 0)) {
         goto val_begin;
     } else {
@@ -10347,6 +10352,8 @@ static_inline u8 *mut_write_root_pretty(const yyjson_mut_val *root,
     yyjson_type val_type;
     usize ctn_len, ctn_len_tmp;
     bool ctn_obj, ctn_obj_tmp, is_key, no_indent;
+    /* Number of open containers from the outermost dense one. */
+    usize dense_depth;
     u8 *hdr, *cur, *end, *tmp;
     yyjson_mut_write_ctx *ctx, *ctx_tmp;
     usize alc_len, alc_inc, ctx_len, ext_len, str_len, level;
@@ -10387,17 +10394,18 @@ doc_begin:
     ctn_obj = (val_type == YYJSON_TYPE_OBJ);
     ctn_len = unsafe_yyjson_get_len(val) << (u8)ctn_obj;
     *cur++ = (u8)('[' | ((u8)ctn_obj << 5));
-    *cur++ = '\n';
+    dense_depth = (val->tag & YYJSON_CONTAINER_DENSE) ? 1 : 0;
+    *cur++ = dense_depth ? ' ' : '\n';
     ctn = val;
     val = (yyjson_mut_val *)val->uni.ptr; /* tail */
     val = ctn_obj ? val->next->next : val->next;
     level = 1;
 
 val_begin:
+    no_indent = dense_depth || (ctn_obj && (ctn_len & 1));
     val_type = unsafe_yyjson_get_type(val);
     if (val_type == YYJSON_TYPE_STR) {
         is_key = (bool)((u8)ctn_obj & (u8)~ctn_len);
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         str_len = unsafe_yyjson_get_len(val);
         str_ptr = (const u8 *)unsafe_yyjson_get_str(val);
         check_str_len(str_len);
@@ -10417,7 +10425,6 @@ val_begin:
         goto val_end;
     }
     if (val_type == YYJSON_TYPE_NUM) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         incr_len(FP_BUF_LEN + (no_indent ? 0 : level * 4));
         cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
         cur = write_num(cur, (yyjson_val *)val, flg);
@@ -10428,7 +10435,6 @@ val_begin:
     }
     if ((val_type & (YYJSON_TYPE_ARR & YYJSON_TYPE_OBJ)) ==
                     (YYJSON_TYPE_ARR & YYJSON_TYPE_OBJ)) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         ctn_len_tmp = unsafe_yyjson_get_len(val);
         ctn_obj_tmp = (val_type == YYJSON_TYPE_OBJ);
         incr_len(2 * sizeof(*ctx) + (no_indent ? 0 : level * 4));
@@ -10456,8 +10462,11 @@ val_begin:
             ctn_obj = ctn_obj_tmp;
             cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
             level++;
+            if (dense_depth || (val->tag & YYJSON_CONTAINER_DENSE)) {
+                dense_depth++;
+            }
             *cur++ = (u8)('[' | ((u8)ctn_obj << 5));
-            *cur++ = '\n';
+            *cur++ = dense_depth ? ' ' : '\n';
             ctn = val;
             val = (yyjson_mut_val *)ctn->uni.ptr; /* tail */
             val = ctn_obj ? val->next->next : val->next;
@@ -10465,7 +10474,6 @@ val_begin:
         }
     }
     if (val_type == YYJSON_TYPE_BOOL) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         incr_len(16 + (no_indent ? 0 : level * 4));
         cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
         cur = write_bool(cur, unsafe_yyjson_get_bool(val));
@@ -10473,7 +10481,6 @@ val_begin:
         goto val_end;
     }
     if (val_type == YYJSON_TYPE_NULL) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         incr_len(16 + (no_indent ? 0 : level * 4));
         cur = write_indent(cur, no_indent ? 0 : level, spaces, tabs);
         cur = write_null(cur);
@@ -10481,7 +10488,6 @@ val_begin:
         goto val_end;
     }
     if (val_type == YYJSON_TYPE_RAW) {
-        no_indent = (bool)((u8)ctn_obj & (u8)ctn_len);
         str_len = unsafe_yyjson_get_len(val);
         str_ptr = (const u8 *)unsafe_yyjson_get_str(val);
         check_str_len(str_len);
@@ -10495,6 +10501,8 @@ val_begin:
     goto fail_type;
 
 val_end:
+    /* Replace the newline after a comma, preserving the space after a key. */
+    if (dense_depth) cur[-1] = ' ';
     ctn_len--;
     if (unlikely(ctn_len == 0)) goto ctn_end;
     val = val->next;
@@ -10506,17 +10514,19 @@ ctn_end:
 #endif
     if (likely(!trailing)) { /* remove the last comma */
         cur -= 2;
-        *cur++ = '\n';
+        *cur++ = dense_depth ? ' ' : '\n';
     }
-    incr_len(level * 4);
-    cur = write_indent(cur, --level, spaces, tabs);
+    incr_len(dense_depth ? 4 : level * 4);
+    level--;
+    if (dense_depth) dense_depth--;
+    else cur = write_indent(cur, level, spaces, tabs);
     *cur++ = (u8)(']' | ((u8)ctn_obj << 5));
     if (unlikely((u8 *)ctx >= end)) goto doc_end;
     val = ctn->next;
     yyjson_mut_write_ctx_get(ctx++, &ctn, &ctn_len, &ctn_obj);
     ctn_len--;
     *cur++ = ',';
-    *cur++ = '\n';
+    *cur++ = dense_depth ? ' ' : '\n';
     if (likely(ctn_len > 0)) {
         goto val_begin;
     } else {

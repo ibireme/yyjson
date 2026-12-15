@@ -646,6 +646,8 @@ typedef uint8_t yyjson_subtype;
 #define YYJSON_RESERVED_MASK    ((uint8_t)0xE0)     /* 111_____ */
 /** The number of reserved bits. */
 #define YYJSON_RESERVED_BIT     ((uint8_t)3)
+/** Output an array or object on one line when pretty-printing. */
+#define YYJSON_CONTAINER_DENSE  ((uint8_t)0x20)
 /** The mask used to extract the tag of a JSON value. */
 #define YYJSON_TAG_MASK         ((uint8_t)0xFF)     /* 11111111 */
 /** The number of bits used by the tag. */
@@ -2760,6 +2762,12 @@ yyjson_api_inline bool yyjson_mut_set_fp_to_fixed(yyjson_mut_val *val,
     @warning This will modify the `mutable` value, use with caution. */
 yyjson_api_inline bool yyjson_mut_set_fp_to_float(yyjson_mut_val *val,
                                                   bool flt);
+
+/** Keep this container and its descendants on one line when pretty-printing.
+    Pass false to restore normal formatting unless an ancestor is dense.
+    Returns false if `val` is NULL or is not an array or object.
+    This setting has no effect on minified output. */
+yyjson_api_inline bool yyjson_mut_set_dense(yyjson_mut_val *val, bool dense);
 
 /** Set the value to string (null-terminated).
     Returns false if `val` is NULL.
@@ -6186,6 +6194,13 @@ yyjson_api_inline bool yyjson_mut_set_fp_to_float(yyjson_mut_val *val,
                                                   bool flt) {
     if (yyjson_unlikely(!yyjson_mut_is_real(val))) return false;
     unsafe_yyjson_set_fp_to_float(val, flt);
+    return true;
+}
+
+yyjson_api_inline bool yyjson_mut_set_dense(yyjson_mut_val *val, bool dense) {
+    if (yyjson_unlikely(!yyjson_mut_is_ctn(val))) return false;
+    if (dense) val->tag |= YYJSON_CONTAINER_DENSE;
+    else val->tag &= ~(uint64_t)YYJSON_CONTAINER_DENSE;
     return true;
 }
 
