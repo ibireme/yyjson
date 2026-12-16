@@ -7368,8 +7368,17 @@ yyjson_api_inline bool yyjson_mut_obj_put(yyjson_mut_val *obj,
         if (unsafe_yyjson_equals_strn(cur_key, key->uni.str, key_len)) {
             if (!replaced && val) {
                 replaced = true;
-                val->next = cur_key->next->next;
-                cur_key->next = val;
+                if (yyjson_unlikely(val->next)) {
+                    /* already linked into a container: copy the payload
+                       instead of moving the node, which would rewrite the
+                       source ring (see unsafe_yyjson_mut_obj_replace) */
+                    yyjson_mut_val *old_val = cur_key->next;
+                    old_val->tag = val->tag;
+                    old_val->uni.u64 = val->uni.u64;
+                } else {
+                    val->next = cur_key->next->next;
+                    cur_key->next = val;
+                }
             } else {
                 yyjson_mut_obj_iter_remove(&iter);
             }

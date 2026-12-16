@@ -2469,6 +2469,41 @@ static void test_json_mut_obj_replace_linked_val(void) {
     yyjson_mut_doc_free(doc1);
 }
 
+
+/* Putting a value that is already linked into another document must not move
+   the node into the target. Before the fix the target kept a pointer into the
+   other document's value pool, so freeing that document made the next write
+   read released memory (heap use after free). */
+static void test_json_mut_obj_put_linked_val(void) {
+    yyjson_mut_doc *doc1, *doc2;
+    yyjson_mut_val *obj1, *obj2, *key, *val;
+    char *str;
+
+    doc1 = yyjson_mut_doc_new(NULL);
+    doc2 = yyjson_mut_doc_new(NULL);
+    obj1 = yyjson_mut_obj(doc1);
+    yyjson_mut_obj_add(obj1, yyjson_mut_str(doc1, "a"),
+                       yyjson_mut_int(doc1, 1));
+    obj2 = yyjson_mut_obj(doc2);
+    yyjson_mut_obj_add(obj2, yyjson_mut_str(doc2, "x"),
+                       yyjson_mut_int(doc2, 9));
+    val = yyjson_mut_obj_get(obj2, "x");
+    key = yyjson_mut_str(doc1, "a");
+    yy_assert(yyjson_mut_obj_put(obj1, key, val));
+
+    /* the source object keeps its own key */
+    str = yyjson_mut_val_write(obj2, 0, NULL);
+    yy_assert(str != NULL && strcmp(str, "{\"x\":9}") == 0);
+    if (str) free(str);
+
+    /* freeing doc2 must not leave obj1 pointing into released memory */
+    yyjson_mut_doc_free(doc2);
+    str = yyjson_mut_val_write(obj1, 0, NULL);
+    yy_assert(str != NULL && strcmp(str, "{\"a\":9}") == 0);
+    if (str) free(str);
+    yyjson_mut_doc_free(doc1);
+}
+
 /*==============================================================================
  * MARK: - Entry
  *============================================================================*/
@@ -2478,6 +2513,7 @@ yy_test_case(test_json_mut_val) {
     test_json_mut_arr_api();
     test_json_mut_obj_api();
     test_json_mut_obj_replace_linked_val();
+    test_json_mut_obj_put_linked_val();
     test_json_mut_doc_api();
     test_json_mut_equals_api();
 }
