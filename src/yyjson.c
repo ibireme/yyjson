@@ -6689,6 +6689,7 @@ const char *yyjson_read_number(const char *dat,
 #define LABEL_obj_val_begin 5
 #define LABEL_obj_val_end   6
 #define LABEL_doc_end       7
+#define LABEL_invalid       8
 
 /** State for incremental JSON reader, opaque in the API. */
 struct yyjson_incr_state {
@@ -6784,6 +6785,7 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
         err->msg = _msg; \
     } \
     *end = saved_end; \
+    state->label = LABEL_invalid; \
     return NULL; \
 } while (false)
 
@@ -6800,9 +6802,11 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
         val = val_tmp + (usize)(val - val_hdr); \
         ctn = val_tmp + (usize)(ctn - val_hdr); \
         state->val = val_tmp + (usize)(state->val - val_hdr); \
+        state->ctn = ctn; \
         state->val_hdr = val_hdr = val_tmp; \
         val_end = val_tmp + (alc_len - 2); \
         state->val_end = val_end; \
+        state->alc_len = alc_len; \
     } \
 } while (false)
 
@@ -6864,6 +6868,9 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
     if (!err) err = &tmp_err;
     if (unlikely(!state)) {
         return_err_inv_param("input state is NULL");
+    }
+    if (unlikely(!state->hdr || state->label > LABEL_doc_end)) {
+        return_err_inv_param("invalid incremental state");
     }
     if (unlikely(!len)) {
         return_err_inv_param("input length is 0");
@@ -6938,6 +6945,8 @@ doc_begin:
         ctn_len = 0;
         state->val_hdr = val_hdr;
         state->val_end = val_end;
+        state->ctn = ctn;
+        state->alc_len = alc_len;
         save_incr_state(doc_begin);
     }
 
@@ -7268,6 +7277,7 @@ doc_end:
     doc->str_pool = has_flg(INSITU) ? NULL : (char *)hdr;
     state->hdr = NULL;
     state->val_hdr = NULL;
+    state->label = LABEL_invalid;
     memset(err, 0, sizeof(yyjson_read_err));
     return doc;
 
@@ -7278,6 +7288,7 @@ unexpected_end:
     if (unlikely(len >= state->buf_len)) {
         err->code = YYJSON_READ_ERROR_UNEXPECTED_END;
         err->msg = MSG_NOT_END;
+        state->label = LABEL_invalid;
         return NULL;
     }
     /* save parser state in extended error struct, in addition to what was
@@ -7294,6 +7305,7 @@ fail_alloc:
     err->code = YYJSON_READ_ERROR_MEMORY_ALLOCATION;
     err->msg = MSG_MALLOC;
     *end = saved_end;
+    state->label = LABEL_invalid;
     return NULL;
 fail_string:            return_err(cur, INVALID_STRING, msg);
 fail_number:            return_err(cur, INVALID_NUMBER, msg);
