@@ -185,6 +185,10 @@ restart_incr_read:
         yy_assert(err.code != YYJSON_READ_SUCCESS);
         yy_assert(err.msg != NULL);
     }
+    // a completed or failed state must not be reusable
+    yy_assert(!yyjson_incr_read(state, len, &err));
+    yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+
     yyjson_incr_free(state);
     yyjson_doc_free(doc);
     free(dat_cpy);
@@ -958,12 +962,238 @@ static void test_incr_trailing_content(void) {
     }
 }
 
+typedef struct {
+    int realloc_limit;
+    int realloc_count;
+} test_incr_alc_ctx;
+
+static void *test_incr_malloc(void *ctx, size_t size) {
+    (void)ctx;
+    return malloc(size);
+}
+
+static void *test_incr_realloc(void *ctx, void *ptr,
+                               size_t old_size, size_t size) {
+    test_incr_alc_ctx *c = (test_incr_alc_ctx *)ctx;
+    void *dst;
+    if (c->realloc_limit >= 0 && c->realloc_count >= c->realloc_limit) {
+        return NULL;
+    }
+    c->realloc_count++;
+    /* Force relocation so sanitizers catch any stale pointer into old val_hdr */
+    dst = malloc(size);
+    if (!dst) return NULL;
+    if (ptr && old_size > 0) {
+        memcpy(dst, ptr, old_size < size ? old_size : size);
+        free(ptr);
+    }
+    return dst;
+}
+
+static void test_incr_free(void *ctx, void *ptr) {
+    (void)ctx;
+    free(ptr);
+}
+
+/* Reusing an incremental reader state after completion or a terminal error
+   must fail cleanly with YYJSON_READ_ERROR_INVALID_PARAMETER, and freeing a
+   completed or failed state must remain safe in any order. */
+static void test_incr_state_reuse(void) {
+    yyjson_read_err err;
+    yyjson_incr_state *state;
+    yyjson_doc *doc;
+
+    /* reuse after completion (non-insitu, doc freed before reuse) */
+    {
+        char buf[] = "{\"a\":1}";
+        usize len = strlen(buf);
+        state = yyjson_incr_new(buf, len, 0, NULL);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, len, &err);
+        yy_assert(doc != NULL);
+        yy_assert(err.code == YYJSON_READ_SUCCESS);
+        yyjson_doc_free(doc);
+
+        doc = yyjson_incr_read(state, len, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yy_assert(err.msg != NULL);
+        /* also safe with NULL err pointer */
+        yy_assert(yyjson_incr_read(state, len, NULL) == NULL);
+        yyjson_incr_free(state);
+    }
+
+    /* reuse after multi-chunk completion, incr_free before doc_free */
+    {
+        char buf[] = "{\"a\":1}";
+        usize len = strlen(buf);
+        usize read_len;
+        state = yyjson_incr_new(buf, len, 0, NULL);
+        yy_assert(state != NULL);
+        doc = NULL;
+        for (read_len = 1; read_len <= len; read_len++) {
+            doc = yyjson_incr_read(state, read_len, &err);
+            if (doc) break;
+            yy_assert(err.code == YYJSON_READ_ERROR_MORE);
+        }
+        yy_assert(doc != NULL);
+        yy_assert(yyjson_incr_read(state, len, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yyjson_incr_free(state);
+        yy_assert(yyjson_get_int(yyjson_obj_get(yyjson_doc_get_root(doc), "a")) == 1);
+        yyjson_doc_free(doc);
+    }
+
+    /* reuse after completion with INSITU + STOP_WHEN_DONE */
+    {
+        char buf[] = "{\"a\":1}x\0\0\0\0";
+        state = yyjson_incr_new(buf, 8,
+                                YYJSON_READ_INSITU | YYJSON_READ_STOP_WHEN_DONE,
+                                NULL);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, 7, &err);
+        yy_assert(doc != NULL);
+        yy_assert(buf[7] == 'x');
+        yy_assert(yyjson_incr_read(state, 8, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yy_assert(buf[7] == 'x');
+        yyjson_incr_free(state);
+        yy_assert(yyjson_get_int(yyjson_obj_get(yyjson_doc_get_root(doc), "a")) == 1);
+        yyjson_doc_free(doc);
+    }
+
+    /* reuse after hard parse error (return_err) */
+    {
+        char buf[] = "[1,x]\0\0\0\0";
+        state = yyjson_incr_new(buf, 5, YYJSON_READ_INSITU, NULL);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, 4, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
+        yy_assert(buf[4] == ']');
+
+        doc = yyjson_incr_read(state, 5, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yy_assert(buf[4] == ']');
+        yyjson_incr_free(state);
+    }
+
+    /* reuse after UNEXPECTED_END (len >= buf_len) */
+    {
+        char buf[] = "[1,[2";
+        state = yyjson_incr_new(buf, 5, 0, NULL);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, 3, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_MORE);
+
+        doc = yyjson_incr_read(state, 5, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
+
+        doc = yyjson_incr_read(state, 5, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yyjson_incr_free(state);
+    }
+
+    /* val_incr realloc followed by syntax error, then reuse */
+    {
+        test_incr_alc_ctx ctx = { -1, 0 };
+        yyjson_alc alc = { test_incr_malloc, test_incr_realloc,
+                           test_incr_free, &ctx };
+        usize count = 300;
+        usize cap = count * 2 + 16;
+        char *buf = (char *)malloc(cap);
+        usize pos = 0, i;
+        yy_assert(buf != NULL);
+        buf[pos++] = '[';
+        for (i = 0; i < count; i++) {
+            buf[pos++] = '0';
+            buf[pos++] = ',';
+        }
+        buf[pos++] = 'x';
+        buf[pos++] = ']';
+
+        state = yyjson_incr_new(buf, pos, YYJSON_READ_STOP_WHEN_DONE, &alc);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, 4, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_MORE);
+
+        doc = yyjson_incr_read(state, pos, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
+        yy_assert(ctx.realloc_count >= 1);
+
+        doc = yyjson_incr_read(state, pos, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yyjson_incr_free(state);
+        free(buf);
+    }
+
+    /* val_incr realloc followed by fail_alloc on next realloc, then reuse */
+    {
+        test_incr_alc_ctx ctx = { 1, 0 };
+        yyjson_alc alc = { test_incr_malloc, test_incr_realloc,
+                           test_incr_free, &ctx };
+        usize count = 600;
+        usize cap = count * 2 + 16;
+        char *buf = (char *)malloc(cap);
+        usize pos = 0, i;
+        yy_assert(buf != NULL);
+        buf[pos++] = '[';
+        for (i = 0; i < count; i++) {
+            if (i > 0) buf[pos++] = ',';
+            buf[pos++] = '0';
+        }
+        buf[pos++] = ']';
+
+        state = yyjson_incr_new(buf, pos, YYJSON_READ_STOP_WHEN_DONE, &alc);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, 4, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_MORE);
+
+        doc = yyjson_incr_read(state, pos, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION);
+        yy_assert(ctx.realloc_count == 1);
+
+        doc = yyjson_incr_read(state, pos, &err);
+        yy_assert(doc == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yyjson_incr_free(state);
+        free(buf);
+    }
+
+    /* invalid length parameter errors must not invalidate a live state */
+    {
+        char buf[] = "[1,2]";
+        usize len = strlen(buf);
+        state = yyjson_incr_new(buf, len, 0, NULL);
+        yy_assert(state != NULL);
+        yy_assert(yyjson_incr_read(state, 0, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yy_assert(yyjson_incr_read(state, len + 1, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        doc = yyjson_incr_read(state, len, &err);
+        yy_assert(doc != NULL);
+        yy_assert(yyjson_arr_size(yyjson_doc_get_root(doc)) == 2);
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+    }
+}
+
 // yyjson incremental with insitu
 static void test_json_incremental(void) {
     test_incr_raw_number_terminator();
     test_incr_root_number_truncation();
     test_incr_insitu_end_byte();
     test_incr_trailing_content();
+    test_incr_state_reuse();
     char *dat = create_json(3, 10);
     usize len = strlen(dat);
     char *dat_dup = yy_str_copy(dat);
