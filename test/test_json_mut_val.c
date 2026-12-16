@@ -2403,6 +2403,72 @@ static void test_json_mut_equals_api(void) {
 
 
 
+
+/*==============================================================================
+ * MARK: - Linked value replacement (regression)
+ *============================================================================*/
+
+/* Replacing a value that is already linked into a container must not move the
+   node into the target. Before the fix the node was relinked, which rewrote
+   the source container's ring and left the target pointing into another
+   document's value pool. Freeing that document then left a dangling pointer
+   (heap use after free on the next write). */
+static void test_json_mut_obj_replace_linked_val(void) {
+    yyjson_mut_doc *doc1, *doc2;
+    yyjson_mut_val *obj1, *obj2, *key, *val;
+    char *str;
+
+    /* same document, different object: the source object must stay intact */
+    doc1 = yyjson_mut_doc_new(NULL);
+    obj1 = yyjson_mut_obj(doc1);
+    yyjson_mut_obj_add(obj1, yyjson_mut_str(doc1, "a"),
+                       yyjson_mut_int(doc1, 1));
+    obj2 = yyjson_mut_obj(doc1);
+    yyjson_mut_obj_add(obj2, yyjson_mut_str(doc1, "x"),
+                       yyjson_mut_int(doc1, 9));
+    val = yyjson_mut_obj_get(obj2, "x");
+    key = yyjson_mut_str(doc1, "a");
+    yy_assert(yyjson_mut_obj_replace(obj1, key, val));
+    str = yyjson_mut_val_write(obj2, 0, NULL);
+    yy_assert(str != NULL && strcmp(str, "{\"x\":9}") == 0);
+    if (str) free(str);
+    yyjson_mut_doc_free(doc1);
+
+    /* same object: replacing a's value with b's value must keep both keys */
+    doc1 = yyjson_mut_doc_new(NULL);
+    obj1 = yyjson_mut_obj(doc1);
+    yyjson_mut_obj_add(obj1, yyjson_mut_str(doc1, "a"),
+                       yyjson_mut_int(doc1, 1));
+    yyjson_mut_obj_add(obj1, yyjson_mut_str(doc1, "b"),
+                       yyjson_mut_int(doc1, 2));
+    val = yyjson_mut_obj_get(obj1, "b");
+    key = yyjson_mut_str(doc1, "a");
+    yy_assert(yyjson_mut_obj_replace(obj1, key, val));
+    yy_assert(yyjson_mut_obj_size(obj1) == 2);
+    str = yyjson_mut_val_write(obj1, 0, NULL);
+    yy_assert(str != NULL && strcmp(str, "{\"a\":2,\"b\":2}") == 0);
+    if (str) free(str);
+    yyjson_mut_doc_free(doc1);
+
+    /* value owned by another document: freeing it must not leave obj1 dangling */
+    doc1 = yyjson_mut_doc_new(NULL);
+    doc2 = yyjson_mut_doc_new(NULL);
+    obj1 = yyjson_mut_obj(doc1);
+    yyjson_mut_obj_add(obj1, yyjson_mut_str(doc1, "a"),
+                       yyjson_mut_int(doc1, 1));
+    obj2 = yyjson_mut_obj(doc2);
+    yyjson_mut_obj_add(obj2, yyjson_mut_str(doc2, "x"),
+                       yyjson_mut_int(doc2, 9));
+    val = yyjson_mut_obj_get(obj2, "x");
+    key = yyjson_mut_str(doc1, "a");
+    yy_assert(yyjson_mut_obj_replace(obj1, key, val));
+    yyjson_mut_doc_free(doc2);
+    str = yyjson_mut_val_write(obj1, 0, NULL);
+    yy_assert(str != NULL && strcmp(str, "{\"a\":9}") == 0);
+    if (str) free(str);
+    yyjson_mut_doc_free(doc1);
+}
+
 /*==============================================================================
  * MARK: - Entry
  *============================================================================*/
@@ -2411,6 +2477,7 @@ yy_test_case(test_json_mut_val) {
     test_json_mut_val_api();
     test_json_mut_arr_api();
     test_json_mut_obj_api();
+    test_json_mut_obj_replace_linked_val();
     test_json_mut_doc_api();
     test_json_mut_equals_api();
 }

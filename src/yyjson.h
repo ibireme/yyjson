@@ -5961,6 +5961,11 @@ yyjson_api_inline yyjson_mut_val *unsafe_yyjson_mut_val(yyjson_mut_doc *doc,
     }
     val = pool->cur;
     pool->cur += count;
+    /* A fresh value is not linked into any container yet. Callers always set
+       `next` when they attach the value, so this only makes that state
+       explicit and lets the splice sites below detect an already linked
+       value instead of silently corrupting its original container. */
+    val->next = NULL;
     return val;
 }
 
@@ -7307,8 +7312,20 @@ yyjson_api_inline bool unsafe_yyjson_mut_obj_replace(yyjson_mut_val *obj,
         size_t i;
         for (i = 0; i < obj_len; i++) {
             if (unsafe_yyjson_equals_strn(cur_key, key->uni.str, key_len)) {
-                val->next = cur_key->next->next;
-                cur_key->next = val;
+                yyjson_mut_val *old_val = cur_key->next;
+                if (yyjson_unlikely(old_val == val)) return true;
+                if (yyjson_unlikely(val->next)) {
+                    /* `val` is already linked into a container. Moving the
+                       node would corrupt that container's ring, and leaves
+                       this object pointing into another document's memory
+                       (use after free once that document is freed). Copy the
+                       payload instead, leaving both rings intact. */
+                    old_val->tag = val->tag;
+                    old_val->uni.u64 = val->uni.u64;
+                } else {
+                    val->next = cur_key->next->next;
+                    cur_key->next = val;
+                }
                 return true;
             } else {
                 cur_key = cur_key->next->next;
