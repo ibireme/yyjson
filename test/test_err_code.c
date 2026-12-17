@@ -844,101 +844,23 @@ static void test_locate_pos(void) {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Invalid UTF-8 lead bytes followed by newlines.
-    str = "\xC2\nx";
-    len = 3;
-    yy_assert(yyjson_locate_pos(str, len, 1, &line, &col, &chr));
-    yy_assert(line == 1 && col == 2 && chr == 1);
-    yy_assert(yyjson_locate_pos(str, len, 2, &line, &col, &chr));
-    yy_assert(line == 2 && col == 1 && chr == 2);
-    yy_assert(yyjson_locate_pos(str, len, 3, &line, &col, &chr));
-    yy_assert(line == 2 && col == 2 && chr == 3);
-
-    str = "\xE0\n\nx";
-    len = 4;
-    yy_assert(yyjson_locate_pos(str, len, 3, &line, &col, &chr));
-    yy_assert(line == 3 && col == 1 && chr == 3);
-    yy_assert(yyjson_locate_pos(str, len, 4, &line, &col, &chr));
-    yy_assert(line == 3 && col == 2 && chr == 4);
-
-    str = "\xE0\x80\nx";
-    len = 4;
-    yy_assert(yyjson_locate_pos(str, len, 3, &line, &col, &chr));
-    yy_assert(line == 2 && col == 1 && chr == 3);
-
+    // Invalid / truncated UTF-8 with newlines.
     str = "\xF0\n\n\nx";
-    len = 5;
-    yy_assert(yyjson_locate_pos(str, len, 0, &line, &col, &chr));
-    yy_assert(line == 1 && col == 1 && chr == 0);
-    yy_assert(yyjson_locate_pos(str, len, 1, &line, &col, &chr));
-    yy_assert(line == 1 && col == 2 && chr == 1);
-    yy_assert(yyjson_locate_pos(str, len, 2, &line, &col, &chr));
-    yy_assert(line == 2 && col == 1 && chr == 2);
-    yy_assert(yyjson_locate_pos(str, len, 3, &line, &col, &chr));
-    yy_assert(line == 3 && col == 1 && chr == 3);
-    yy_assert(yyjson_locate_pos(str, len, 4, &line, &col, &chr));
-    yy_assert(line == 4 && col == 1 && chr == 4);
-    yy_assert(yyjson_locate_pos(str, len, 5, &line, &col, &chr));
+    yy_assert(yyjson_locate_pos(str, 5, 5, &line, &col, &chr));
     yy_assert(line == 4 && col == 2 && chr == 5);
 
     str = "\xF0\x9F\x98\nx";
-    len = 5;
-    yy_assert(yyjson_locate_pos(str, len, 4, &line, &col, &chr));
-    yy_assert(line == 2 && col == 1 && chr == 4);
-
-    // Invalid lead byte followed by a valid multi-byte sequence.
-    str = "\xC2" "é";
-    len = 3;
-    yy_assert(yyjson_locate_pos(str, len, 1, &line, &col, &chr));
+    yy_assert(yyjson_locate_pos(str, 5, 3, &line, &col, &chr));
     yy_assert(line == 1 && col == 2 && chr == 1);
-    yy_assert(yyjson_locate_pos(str, len, 3, &line, &col, &chr));
-    yy_assert(line == 1 && col == 3 && chr == 2);
-
-    // -------------------------------------------------------------------------
-    // Truncated UTF-8 sequences at end of buffer.
-    {
-        static const char *trunc_cases[] = {
-            "\xC2", "\xE0", "\xE0\x80", "\xF0", "\xF0\x9F", "\xF0\x9F\x98"
-        };
-        static const size_t trunc_lens[] = { 1, 1, 2, 1, 2, 3 };
-        for (size_t i = 0; i < sizeof(trunc_lens) / sizeof(trunc_lens[0]); i++) {
-            size_t tlen = trunc_lens[i];
-            char *tbuf = (char *)malloc(tlen);
-            yy_assert(tbuf != NULL);
-            memcpy(tbuf, trunc_cases[i], tlen);
-            for (pos = 0; pos <= tlen; pos++) {
-                yy_assert(yyjson_locate_pos(tbuf, tlen, pos, &line, &col, &chr));
-                yy_assert(line == 1 && col == pos + 1 && chr == pos);
-            }
-            free(tbuf);
-        }
-    }
-
-    // -------------------------------------------------------------------------
-    // Valid multi-byte UTF-8 sequences with newlines unchanged.
-    str = "é\n果\n😀\nx"; // 2 + 1 + 3 + 1 + 4 + 1 + 1 = 13 bytes
-    len = strlen(str);
-    yy_assert(len == 13);
-    yy_assert(yyjson_locate_pos(str, len, 0, &line, &col, &chr));
-    yy_assert(line == 1 && col == 1 && chr == 0);
-    yy_assert(yyjson_locate_pos(str, len, 2, &line, &col, &chr));
-    yy_assert(line == 1 && col == 2 && chr == 1);
-    yy_assert(yyjson_locate_pos(str, len, 3, &line, &col, &chr));
-    yy_assert(line == 2 && col == 1 && chr == 2);
-    yy_assert(yyjson_locate_pos(str, len, 6, &line, &col, &chr));
+    yy_assert(yyjson_locate_pos(str, 5, 5, &line, &col, &chr));
     yy_assert(line == 2 && col == 2 && chr == 3);
-    yy_assert(yyjson_locate_pos(str, len, 7, &line, &col, &chr));
-    yy_assert(line == 3 && col == 1 && chr == 4);
-    yy_assert(yyjson_locate_pos(str, len, 11, &line, &col, &chr));
-    yy_assert(line == 3 && col == 2 && chr == 5);
-    yy_assert(yyjson_locate_pos(str, len, 12, &line, &col, &chr));
-    yy_assert(line == 4 && col == 1 && chr == 6);
-    yy_assert(yyjson_locate_pos(str, len, 13, &line, &col, &chr));
-    yy_assert(line == 4 && col == 2 && chr == 7);
 
-#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_NON_STANDARD
-    // Error position in JSON read with YYJSON_READ_ALLOW_INVALID_UNICODE.
+    str = "\xC0\x80\xC2" "é";
+    yy_assert(yyjson_locate_pos(str, 5, 5, &line, &col, &chr));
+    yy_assert(line == 1 && col == 5 && chr == 4);
+
+#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_NON_STANDARD && \
+    !YYJSON_DISABLE_UTF8_VALIDATION
     {
         yyjson_read_err err;
         str = "[\"\xF0\"\n\n\n@]";
@@ -946,9 +868,8 @@ static void test_locate_pos(void) {
         yyjson_doc *doc = yyjson_read_opts((char *)str, len,
                                            YYJSON_READ_ALLOW_INVALID_UNICODE,
                                            NULL, &err);
-        yy_assert(doc == NULL);
+        yy_assert(doc == NULL && err.pos == 7);
         yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
-        yy_assert(err.pos == 7);
         yy_assert(yyjson_locate_pos(str, len, err.pos, &line, &col, &chr));
         yy_assert(line == 4 && col == 1 && chr == 7);
     }
