@@ -3192,7 +3192,7 @@ bool unsafe_yyjson_mut_equals(const yyjson_mut_val *lhs,
 bool yyjson_locate_pos(const char *str, size_t len, size_t pos,
                        size_t *line, size_t *col, size_t *chr) {
     usize line_sum = 0, line_pos = 0, chr_sum = 0;
-    const u8 *cur, *end;
+    const u8 *cur, *end, *lim;
 
     if (!str || pos > len) {
         if (line) *line = 0;
@@ -3203,6 +3203,7 @@ bool yyjson_locate_pos(const char *str, size_t len, size_t pos,
 
     cur = (const u8 *)str;
     end = cur + pos;
+    lim = cur + len;
 
     if (pos >= 3 && is_utf8_bom(cur)) cur += 3; /* don't count BOM */
     while (cur < end) {
@@ -3214,12 +3215,26 @@ bool yyjson_locate_pos(const char *str, size_t len, size_t pos,
                 line_pos = chr_sum;
             }
             cur += 1;
+        } else if (c < 0xC0) {          /* 10xxxxxx (0x80-0xBF) Invalid */
+            cur += 1;
+        } else if (c < 0xE0) {          /* 110xxxxx (0xC0-0xDF) 2-byte UTF-8 */
+            if (lim - cur >= 2 &&
+                (cur[1] & 0xC0) == 0x80) cur += 2;
+            else cur += 1;
+        } else if (c < 0xF0) {          /* 1110xxxx (0xE0-0xEF) 3-byte UTF-8 */
+            if (lim - cur >= 3 &&
+                (cur[1] & 0xC0) == 0x80 &&
+                (cur[2] & 0xC0) == 0x80) cur += 3;
+            else cur += 1;
+        } else if (c < 0xF8) {          /* 11110xxx (0xF0-0xF7) 4-byte UTF-8 */
+            if (lim - cur >= 4 &&
+                (cur[1] & 0xC0) == 0x80 &&
+                (cur[2] & 0xC0) == 0x80 &&
+                (cur[3] & 0xC0) == 0x80) cur += 4;
+            else cur += 1;
+        } else {                        /* 11111xxx (0xF8-0xFF) Invalid */
+            cur += 1;
         }
-        else if (c < 0xC0) cur += 1;    /* 10xxxxxx (0x80-0xBF) Invalid */
-        else if (c < 0xE0) cur += 2;    /* 110xxxxx (0xC0-0xDF) 2-byte UTF-8 */
-        else if (c < 0xF0) cur += 3;    /* 1110xxxx (0xE0-0xEF) 3-byte UTF-8 */
-        else if (c < 0xF8) cur += 4;    /* 11110xxx (0xF0-0xF7) 4-byte UTF-8 */
-        else               cur += 1;    /* 11111xxx (0xF8-0xFF) Invalid */
     }
     if (line) *line = line_sum + 1;
     if (col) *col = chr_sum - line_pos + 1;
