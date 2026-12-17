@@ -3191,8 +3191,8 @@ bool unsafe_yyjson_mut_equals(const yyjson_mut_val *lhs,
 
 bool yyjson_locate_pos(const char *str, size_t len, size_t pos,
                        size_t *line, size_t *col, size_t *chr) {
-    usize line_sum = 0, line_pos = 0, chr_sum = 0;
-    const u8 *cur, *end, *lim;
+    usize line_sum = 0, line_pos = 0, chr_sum = 0, cont = 0;
+    const u8 *cur, *end;
 
     if (!str || pos > len) {
         if (line) *line = 0;
@@ -3203,37 +3203,26 @@ bool yyjson_locate_pos(const char *str, size_t len, size_t pos,
 
     cur = (const u8 *)str;
     end = cur + pos;
-    lim = cur + len;
 
     if (pos >= 3 && is_utf8_bom(cur)) cur += 3; /* don't count BOM */
     while (cur < end) {
-        u8 c = *cur;
-        chr_sum += 1;
-        if (likely(c < 0x80)) {         /* 0xxxxxxx (0x00-0x7F) ASCII */
+        u8 c = *cur++;
+        if (likely(c < 0x80)) {
+            cont = 0;
+            chr_sum += 1;
             if (c == '\n') {
                 line_sum += 1;
                 line_pos = chr_sum;
             }
-            cur += 1;
-        } else if (c < 0xC0) {          /* 10xxxxxx (0x80-0xBF) Invalid */
-            cur += 1;
-        } else if (c < 0xE0) {          /* 110xxxxx (0xC0-0xDF) 2-byte UTF-8 */
-            if (lim - cur >= 2 &&
-                (cur[1] & 0xC0) == 0x80) cur += 2;
-            else cur += 1;
-        } else if (c < 0xF0) {          /* 1110xxxx (0xE0-0xEF) 3-byte UTF-8 */
-            if (lim - cur >= 3 &&
-                (cur[1] & 0xC0) == 0x80 &&
-                (cur[2] & 0xC0) == 0x80) cur += 3;
-            else cur += 1;
-        } else if (c < 0xF8) {          /* 11110xxx (0xF0-0xF7) 4-byte UTF-8 */
-            if (lim - cur >= 4 &&
-                (cur[1] & 0xC0) == 0x80 &&
-                (cur[2] & 0xC0) == 0x80 &&
-                (cur[3] & 0xC0) == 0x80) cur += 4;
-            else cur += 1;
-        } else {                        /* 11111xxx (0xF8-0xFF) Invalid */
-            cur += 1;
+        } else if (c < 0xC0) {
+            if (cont) cont--;
+            else chr_sum += 1;          /* Lone continuation byte */
+        } else {
+            chr_sum += 1;
+            if (c < 0xC2 || c >= 0xF5) cont = 0; /* Invalid lead byte */
+            else if (c < 0xE0)         cont = 1;
+            else if (c < 0xF0)         cont = 2;
+            else                       cont = 3;
         }
     }
     if (line) *line = line_sum + 1;
