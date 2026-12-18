@@ -843,6 +843,37 @@ static void test_locate_pos(void) {
             yy_assert(line == 1 && col == pos_uni + 1 && chr == pos_uni);
         }
     }
+
+    // Invalid / truncated UTF-8 with newlines.
+    str = "\xF0\n\n\nx";
+    yy_assert(yyjson_locate_pos(str, 5, 5, &line, &col, &chr));
+    yy_assert(line == 4 && col == 2 && chr == 5);
+
+    str = "\xF0\x9F\x98\nx";
+    yy_assert(yyjson_locate_pos(str, 5, 3, &line, &col, &chr));
+    yy_assert(line == 1 && col == 2 && chr == 1);
+    yy_assert(yyjson_locate_pos(str, 5, 5, &line, &col, &chr));
+    yy_assert(line == 2 && col == 2 && chr == 3);
+
+    str = "\xC0\x80\xC2" "é";
+    yy_assert(yyjson_locate_pos(str, 5, 5, &line, &col, &chr));
+    yy_assert(line == 1 && col == 5 && chr == 4);
+
+#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_NON_STANDARD && \
+    !YYJSON_DISABLE_UTF8_VALIDATION
+    {
+        yyjson_read_err err;
+        str = "[\"\xF0\"\n\n\n@]";
+        len = strlen(str);
+        yyjson_doc *doc = yyjson_read_opts((char *)str, len,
+                                           YYJSON_READ_ALLOW_INVALID_UNICODE,
+                                           NULL, &err);
+        yy_assert(doc == NULL && err.pos == 7);
+        yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
+        yy_assert(yyjson_locate_pos(str, len, err.pos, &line, &col, &chr));
+        yy_assert(line == 4 && col == 1 && chr == 7);
+    }
+#endif
 }
 
 
