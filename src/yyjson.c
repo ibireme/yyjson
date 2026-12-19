@@ -9326,13 +9326,11 @@ static_inline void yyjson_write_ctx_get(yyjson_write_ctx *ctx,
     *is_obj = (bool)(tag & 1);
 }
 
-/** Calculate initial writer buffer size with overflow check.
-    Returns 0 on overflow. */
+/** Calculate initial writer buffer size without overflow. */
 static_inline usize write_init_buf_size(usize val_num, usize ratio,
                                         usize align) {
-    if (ratio > 0 && unlikely(val_num > (USIZE_MAX - 64 - align) / ratio)) {
-        return 0;
-    }
+    usize max_num = (USIZE_MAX - 64 - align) / ratio;
+    val_num = (sizeof(usize) < 8) ? yyjson_min(val_num, max_num) : val_num;
     return size_align_up(val_num * ratio + 64, align);
 }
 
@@ -9492,7 +9490,7 @@ static_inline u8 *write_root_minify(const yyjson_val *root,
     yyjson_type val_type;
     usize ctn_len, ctn_len_tmp;
     bool ctn_obj, ctn_obj_tmp, is_key;
-    u8 *hdr = NULL, *cur, *end, *tmp;
+    u8 *hdr, *cur, *end, *tmp;
     yyjson_write_ctx *ctx, *ctx_tmp;
     usize alc_len, alc_inc, ctx_len, ext_len, str_len;
 #if YYJSON_WRITER_DEPTH_LIMIT
@@ -9519,7 +9517,6 @@ static_inline u8 *write_root_minify(const yyjson_val *root,
         alc_len = write_init_buf_size(alc_len,
                                       YYJSON_WRITER_ESTIMATED_MINIFY_RATIO,
                                       sizeof(yyjson_write_ctx));
-        if (unlikely(!alc_len)) goto fail_alloc;
         hdr = (u8 *)alc.malloc(alc.ctx, alc_len);
         if (!hdr) goto fail_alloc;
     }
@@ -9707,7 +9704,7 @@ static_inline u8 *write_root_pretty(const yyjson_val *root,
     yyjson_type val_type;
     usize ctn_len, ctn_len_tmp;
     bool ctn_obj, ctn_obj_tmp, is_key, no_indent;
-    u8 *hdr = NULL, *cur, *end, *tmp;
+    u8 *hdr, *cur, *end, *tmp;
     yyjson_write_ctx *ctx, *ctx_tmp;
     usize alc_len, alc_inc, ctx_len, ext_len, str_len, level;
 #if YYJSON_WRITER_DEPTH_LIMIT
@@ -9736,7 +9733,6 @@ static_inline u8 *write_root_pretty(const yyjson_val *root,
         alc_len = write_init_buf_size(alc_len,
                                       YYJSON_WRITER_ESTIMATED_PRETTY_RATIO,
                                       sizeof(yyjson_write_ctx));
-        if (unlikely(!alc_len)) goto fail_alloc;
         hdr = (u8 *)alc.malloc(alc.ctx, alc_len);
         if (!hdr) goto fail_alloc;
     }
@@ -10153,7 +10149,7 @@ static_inline u8 *mut_write_root_minify(const yyjson_mut_val *root,
     yyjson_type val_type;
     usize ctn_len, ctn_len_tmp;
     bool ctn_obj, ctn_obj_tmp, is_key;
-    u8 *hdr = NULL, *cur, *end, *tmp;
+    u8 *hdr, *cur, *end, *tmp;
     yyjson_mut_write_ctx *ctx, *ctx_tmp;
     usize alc_len, alc_inc, ctx_len, ext_len, str_len;
 #if YYJSON_WRITER_DEPTH_LIMIT
@@ -10179,7 +10175,6 @@ static_inline u8 *mut_write_root_minify(const yyjson_mut_val *root,
         alc_len = write_init_buf_size(estimated_val_num,
                                       YYJSON_WRITER_ESTIMATED_MINIFY_RATIO,
                                       sizeof(yyjson_mut_write_ctx));
-        if (unlikely(!alc_len)) goto fail_alloc;
         hdr = (u8 *)alc.malloc(alc.ctx, alc_len);
         if (!hdr) goto fail_alloc;
     }
@@ -10374,7 +10369,7 @@ static_inline u8 *mut_write_root_pretty(const yyjson_mut_val *root,
     yyjson_type val_type;
     usize ctn_len, ctn_len_tmp;
     bool ctn_obj, ctn_obj_tmp, is_key, no_indent;
-    u8 *hdr = NULL, *cur, *end, *tmp;
+    u8 *hdr, *cur, *end, *tmp;
     yyjson_mut_write_ctx *ctx, *ctx_tmp;
     usize alc_len, alc_inc, ctx_len, ext_len, str_len, level;
 #if YYJSON_WRITER_DEPTH_LIMIT
@@ -10402,7 +10397,6 @@ static_inline u8 *mut_write_root_pretty(const yyjson_mut_val *root,
         alc_len = write_init_buf_size(estimated_val_num,
                                       YYJSON_WRITER_ESTIMATED_PRETTY_RATIO,
                                       sizeof(yyjson_mut_write_ctx));
-        if (unlikely(!alc_len)) goto fail_alloc;
         hdr = (u8 *)alc.malloc(alc.ctx, alc_len);
         if (!hdr) goto fail_alloc;
     }
