@@ -4991,16 +4991,16 @@ skip_utf8:
         pos = src;
 #if YYJSON_DISABLE_UTF8_VALIDATION
         while (true) repeat8({
-            if (likely((*src & 0xF0) == 0xE0)) src += 3;
+            if (likely((*src & 0xF0) == 0xE0 && (!con || (usize)(eof - src) >= 3))) src += 3;
             else break;
         })
         if (*src < 0x80) goto skip_ascii;
         while (true) repeat8({
-            if (likely((*src & 0xE0) == 0xC0)) src += 2;
+            if (likely((*src & 0xE0) == 0xC0 && (!con || (usize)(eof - src) >= 2))) src += 2;
             else break;
         })
         while (true) repeat8({
-            if (likely((*src & 0xF8) == 0xF0)) src += 4;
+            if (likely((*src & 0xF8) == 0xF0 && (!con || (usize)(eof - src) >= 4))) src += 4;
             else break;
         })
 #else

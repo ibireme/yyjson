@@ -958,8 +958,56 @@ static void test_incr_trailing_content(void) {
     }
 }
 
+static void test_incr_split_utf8(void) {
+    static const char *cases[] = {
+        "\"\xC3\xA9\"",
+        "\"\xE4\xB8\xAD\"",
+        "\"\xF0\x9F\x98\x80\"",
+        "\"a\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80z\""
+    };
+    usize n = sizeof(cases) / sizeof(cases[0]);
+    usize i;
+    for (i = 0; i < n; i++) {
+        const char *json = cases[i];
+        usize len = strlen(json);
+        usize cap = len + YYJSON_PADDING_SIZE + 8;
+        char *buf = (char *)malloc(cap);
+        yyjson_incr_state *state;
+        yyjson_doc *doc = NULL;
+        yyjson_read_err err;
+        usize read_len;
+        yy_assert(buf != NULL);
+        memset(buf, '"', cap);
+        memcpy(buf, json, len);
+
+        state = yyjson_incr_new(buf, len,
+                                YYJSON_READ_INSITU | YYJSON_READ_STOP_WHEN_DONE,
+                                NULL);
+        yy_assert(state != NULL);
+        for (read_len = 1; read_len <= len; read_len++) {
+            doc = yyjson_incr_read(state, read_len, &err);
+            if (read_len < len) {
+                yy_assertf(doc == NULL && err.code == YYJSON_READ_ERROR_MORE,
+                           "split UTF-8 completed early at len=%zu for case %zu\n",
+                           read_len, i);
+            } else {
+                yy_assertf(doc != NULL,
+                           "split UTF-8 failed at full len=%zu for case %zu: %s\n",
+                           read_len, i, err.msg ? err.msg : "");
+            }
+        }
+        yy_assert(yyjson_is_str(yyjson_doc_get_root(doc)));
+        yy_assert(yyjson_get_len(yyjson_doc_get_root(doc)) == len - 2);
+        yy_assert(memcmp(yyjson_get_str(yyjson_doc_get_root(doc)),
+                         json + 1, len - 2) == 0);
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+        free(buf);
+    }
+}
 // yyjson incremental with insitu
 static void test_json_incremental(void) {
+    test_incr_split_utf8();
     test_incr_raw_number_terminator();
     test_incr_root_number_truncation();
     test_incr_insitu_end_byte();
