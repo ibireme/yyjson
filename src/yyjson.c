@@ -3666,7 +3666,7 @@ static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
                 u16 hi;
                 if (*++cur != 'u') return false;
                 if (!hex_load_4(++cur, &hi)) return false;
-                if ((hi & 0xF800) != 0xD800) return false;
+                if ((hi & 0xFC00) != 0xD800) return false;
                 cur += 4;
                 if (cur >= eof) return true;
                 /* valid low surrogate is DC00...DFFF */
