@@ -393,6 +393,39 @@ static void test_read_err_code(void) {
     yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
     yy_assert(err.pos == 1);
 
+    // lone low surrogate at end is invalid, not truncated
+    str = "\"\\uDC00";
+    memset(&err, -1, sizeof(err));
+    yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str), 0, NULL, &err));
+    yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
+    yy_assert(err.pos == 1);
+
+    str = "\"\\uDFFF\\uDC0";
+    memset(&err, -1, sizeof(err));
+    yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str), 0, NULL, &err));
+    yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
+    yy_assert(err.pos == 1);
+
+    // valid high surrogate at end is still truncated
+    str = "\"\\uDBFF";
+    memset(&err, -1, sizeof(err));
+    yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str), 0, NULL, &err));
+    yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
+    yy_assert(err.pos == 7);
+
+#if !YYJSON_DISABLE_INCR_READER
+    str = "\"\\uDC00\"";
+    memset(&err, -1, sizeof(err));
+    {
+        yyjson_incr_state *state = yyjson_incr_new((char *)str, 8, 0, NULL);
+        yy_assert(state);
+        yyjson_doc_free(yyjson_incr_read(state, 7, &err));
+        yyjson_incr_free(state);
+    }
+    yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
+    yy_assert(err.pos == 1);
+#endif
+
     // invalid 1-byte UTF-8
     memcpy(buf, "\"abcdefgh\"", 10);
     buf[1] = 0x01;
