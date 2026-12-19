@@ -9329,8 +9329,8 @@ static_inline void yyjson_write_ctx_get(yyjson_write_ctx *ctx,
 /** Calculate initial writer buffer size without overflow. */
 static_inline usize write_init_buf_size(usize val_num, usize ratio,
                                         usize align) {
-    usize max_num = (USIZE_MAX - 64 - align) / ratio;
-    val_num = (sizeof(usize) < 8) ? yyjson_min(val_num, max_num) : val_num;
+    val_num = (sizeof(usize) < 8) ?
+              yyjson_min(val_num, (USIZE_MAX - 64 - align) / ratio) : val_num;
     return size_align_up(val_num * ratio + 64, align);
 }
 
