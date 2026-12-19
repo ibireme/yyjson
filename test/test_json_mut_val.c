@@ -2215,6 +2215,105 @@ static void test_json_mut_doc_api_one(const char *json_str) {
 }
 #endif
 
+static void test_json_mut_doc_deep_copy(void) {
+    /* Build deeply nested array and object trees exceeding the 64-frame
+       inline traversal stack to exercise iterative heap-stack growth and
+       ensure deep nesting does not overflow the C call stack. */
+    const usize depth = 4096;
+    yyjson_mut_doc *arr_doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_doc *obj_doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *arr_root = yyjson_mut_arr(arr_doc);
+    yyjson_mut_val *obj_root = yyjson_mut_obj(obj_doc);
+    yyjson_mut_val *arr_cur = arr_root;
+    yyjson_mut_val *obj_cur = obj_root;
+    usize i;
+
+    yy_assert(arr_doc && obj_doc && arr_root && obj_root);
+    yyjson_mut_doc_set_root(arr_doc, arr_root);
+    yyjson_mut_doc_set_root(obj_doc, obj_root);
+
+    for (i = 1; i < depth; i++) {
+        yyjson_mut_val *next_arr = yyjson_mut_arr(arr_doc);
+        yyjson_mut_val *next_obj = yyjson_mut_obj(obj_doc);
+        yy_assert(next_arr && next_obj);
+        if (i == depth / 2) {
+            yy_assert(yyjson_mut_arr_append(arr_cur, yyjson_mut_arr(arr_doc)));
+            yy_assert(yyjson_mut_obj_add_val(obj_doc, obj_cur, "empty",
+                                             yyjson_mut_obj(obj_doc)));
+        }
+        yy_assert(yyjson_mut_arr_append(arr_cur, next_arr));
+        yy_assert(yyjson_mut_obj_add_val(obj_doc, obj_cur, "k", next_obj));
+        arr_cur = next_arr;
+        obj_cur = next_obj;
+    }
+    yy_assert(yyjson_mut_arr_append(arr_cur, yyjson_mut_str(arr_doc, "leaf")));
+    yy_assert(yyjson_mut_obj_add_str(obj_doc, obj_cur, "v", "leaf"));
+
+    /* Mutable -> Mutable deep copy */
+    {
+        yyjson_mut_doc *arr_cp = yyjson_mut_doc_mut_copy(arr_doc, NULL);
+        yyjson_mut_doc *obj_cp = yyjson_mut_doc_mut_copy(obj_doc, NULL);
+        yy_assert(arr_cp && obj_cp);
+#if !YYJSON_DISABLE_WRITER
+        {
+            usize len1 = 0, len2 = 0;
+            char *s1 = yyjson_mut_write(arr_doc, 0, &len1);
+            char *s2 = yyjson_mut_write(arr_cp, 0, &len2);
+            yy_assert(s1 && s2 && len1 == len2 && memcmp(s1, s2, len1) == 0);
+            free(s1);
+            free(s2);
+
+            s1 = yyjson_mut_write(obj_doc, 0, &len1);
+            s2 = yyjson_mut_write(obj_cp, 0, &len2);
+            yy_assert(s1 && s2 && len1 == len2 && memcmp(s1, s2, len1) == 0);
+            free(s1);
+            free(s2);
+        }
+#endif
+        yyjson_mut_doc_free(arr_cp);
+        yyjson_mut_doc_free(obj_cp);
+    }
+
+    /* Mutable -> Immutable deep copy */
+    {
+        yyjson_doc *arr_icp = yyjson_mut_doc_imut_copy(arr_doc, NULL);
+        yyjson_doc *obj_icp = yyjson_mut_doc_imut_copy(obj_doc, NULL);
+        yy_assert(arr_icp && obj_icp);
+#if !YYJSON_DISABLE_WRITER
+        {
+            usize len1 = 0, len2 = 0;
+            char *s1 = yyjson_mut_write(arr_doc, 0, &len1);
+            char *s2 = yyjson_write(arr_icp, 0, &len2);
+            yy_assert(s1 && s2 && len1 == len2 && memcmp(s1, s2, len1) == 0);
+            free(s1);
+            free(s2);
+
+            s1 = yyjson_mut_write(obj_doc, 0, &len1);
+            s2 = yyjson_write(obj_icp, 0, &len2);
+            yy_assert(s1 && s2 && len1 == len2 && memcmp(s1, s2, len1) == 0);
+            free(s1);
+            free(s2);
+        }
+#endif
+        yyjson_doc_free(arr_icp);
+        yyjson_doc_free(obj_icp);
+    }
+
+    /* OOM handling during stack growth with a small fixed pool allocator */
+    {
+        char pool_buf[4096];
+        yyjson_alc small_alc;
+        yy_assert(yyjson_alc_pool_init(&small_alc, pool_buf, sizeof(pool_buf)));
+        yy_assert(yyjson_mut_doc_mut_copy(arr_doc, &small_alc) == NULL);
+        yy_assert(yyjson_mut_doc_imut_copy(arr_doc, &small_alc) == NULL);
+        yy_assert(yyjson_mut_doc_mut_copy(obj_doc, &small_alc) == NULL);
+        yy_assert(yyjson_mut_doc_imut_copy(obj_doc, &small_alc) == NULL);
+    }
+
+    yyjson_mut_doc_free(arr_doc);
+    yyjson_mut_doc_free(obj_doc);
+}
+
 static void test_json_mut_doc_api(void) {
     {
         yyjson_mut_doc_set_root(NULL, NULL);
@@ -2240,6 +2339,7 @@ static void test_json_mut_doc_api(void) {
         yyjson_mut_doc_free(doc);
         yyjson_mut_doc_free(doc2);
     }
+    test_json_mut_doc_deep_copy();
 
 #if !YYJSON_DISABLE_READER
     {

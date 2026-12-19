@@ -2829,6 +2829,68 @@ yyjson_mut_val *yyjson_val_mut_copy(yyjson_mut_doc *m_doc,
     return m_vals;
 }
 
+/* Grow an inline/heap traversal stack, returning NULL on overflow or OOM. */
+static void *copy_stack_grow(const yyjson_alc *alc, void *stack,
+                             void *inline_buf, usize *cap, usize elem_size) {
+    usize old_cap = *cap;
+    usize new_cap;
+    void *new_stack;
+
+    if (unlikely(old_cap > USIZE_MAX / 2 / elem_size)) return NULL;
+    new_cap = old_cap * 2;
+    if (stack == inline_buf) {
+        new_stack = alc->malloc(alc->ctx, new_cap * elem_size);
+        if (unlikely(!new_stack)) return NULL;
+        memcpy(new_stack, inline_buf, old_cap * elem_size);
+    } else {
+        new_stack = alc->realloc(alc->ctx, stack,
+                                 old_cap * elem_size,
+                                 new_cap * elem_size);
+        if (unlikely(!new_stack)) return NULL;
+    }
+    *cap = new_cap;
+    return new_stack;
+}
+
+typedef struct mut_copy_frame {
+    const yyjson_mut_val *src_last; /* tail node of source container */
+    const yyjson_mut_val *src_next; /* next source node to copy */
+    yyjson_mut_val *dst_ctn;        /* destination container node */
+    yyjson_mut_val *dst_prev;       /* previous copied child, or NULL */
+} mut_copy_frame;
+
+static_inline yyjson_mut_val *mut_copy_node_shallow(
+    yyjson_mut_doc *m_doc, const yyjson_mut_val *src, bool *is_nonempty_ctn) {
+    yyjson_mut_val *dst = unsafe_yyjson_mut_val(m_doc, 1);
+    yyjson_type type;
+    if (unlikely(!dst)) return NULL;
+    dst->tag = src->tag;
+    type = unsafe_yyjson_get_type(src);
+    *is_nonempty_ctn = false;
+    switch (type) {
+        case YYJSON_TYPE_OBJ:
+        case YYJSON_TYPE_ARR:
+            if (unsafe_yyjson_get_len(src) > 0) {
+                *is_nonempty_ctn = true;
+            } else {
+                dst->uni.ptr = NULL;
+            }
+            break;
+        case YYJSON_TYPE_RAW:
+        case YYJSON_TYPE_STR: {
+            const char *str = src->uni.str;
+            usize str_len = unsafe_yyjson_get_len(src);
+            dst->uni.str = unsafe_yyjson_mut_strncpy(m_doc, str, str_len);
+            if (unlikely(!dst->uni.str)) return NULL;
+            break;
+        }
+        default:
+            dst->uni = src->uni;
+            break;
+    }
+    return dst;
+}
+
 static yyjson_mut_val *unsafe_yyjson_mut_val_mut_copy(
     yyjson_mut_doc *m_doc, const yyjson_mut_val *m_vals) {
     /*
@@ -2836,43 +2898,73 @@ static yyjson_mut_val *unsafe_yyjson_mut_val_mut_copy(
      list, so we can traverse them in the same loop. The traversal starts from
      the last item, continues with the first item in a list, and ends with the
      second to last item, which needs to be linked to the last item to close the
-     circle.
+     circle. An explicit stack avoids unbounded C stack recursion on deeply
+     nested documents.
      */
-    yyjson_mut_val *m_val = unsafe_yyjson_mut_val(m_doc, 1);
-    if (unlikely(!m_val)) return NULL;
-    m_val->tag = m_vals->tag;
+    mut_copy_frame stack_buf[64];
+    mut_copy_frame *stack = stack_buf;
+    usize depth = 0, cap = 64;
+    yyjson_mut_val *root;
+    bool is_nonempty_ctn = false;
 
-    switch (unsafe_yyjson_get_type(m_vals)) {
-        case YYJSON_TYPE_OBJ:
-        case YYJSON_TYPE_ARR:
-            if (unsafe_yyjson_get_len(m_vals) > 0) {
-                yyjson_mut_val *last = (yyjson_mut_val *)m_vals->uni.ptr;
-                yyjson_mut_val *next = last->next, *prev;
-                prev = unsafe_yyjson_mut_val_mut_copy(m_doc, last);
-                if (!prev) return NULL;
-                m_val->uni.ptr = (void *)prev;
-                while (next != last) {
-                    prev->next = unsafe_yyjson_mut_val_mut_copy(m_doc, next);
-                    if (!prev->next) return NULL;
-                    prev = prev->next;
-                    next = next->next;
-                }
-                prev->next = (yyjson_mut_val *)m_val->uni.ptr;
-            }
-            break;
-        case YYJSON_TYPE_RAW:
-        case YYJSON_TYPE_STR: {
-            const char *str = m_vals->uni.str;
-            usize str_len = unsafe_yyjson_get_len(m_vals);
-            m_val->uni.str = unsafe_yyjson_mut_strncpy(m_doc, str, str_len);
-            if (!m_val->uni.str) return NULL;
-            break;
+    root = mut_copy_node_shallow(m_doc, m_vals, &is_nonempty_ctn);
+    if (unlikely(!root)) return NULL;
+    if (!is_nonempty_ctn) return root;
+
+    stack[0].src_last = (const yyjson_mut_val *)m_vals->uni.ptr;
+    stack[0].src_next = stack[0].src_last;
+    stack[0].dst_ctn = root;
+    stack[0].dst_prev = NULL;
+    depth = 1;
+
+    while (depth > 0) {
+        mut_copy_frame *f = &stack[depth - 1];
+        const yyjson_mut_val *src_child;
+        yyjson_mut_val *dst_child;
+
+        if (f->dst_prev && f->src_next == f->src_last) {
+            f->dst_prev->next = (yyjson_mut_val *)f->dst_ctn->uni.ptr;
+            depth--;
+            continue;
         }
-        default:
-            m_val->uni = m_vals->uni;
-            break;
+
+        src_child = f->src_next;
+        f->src_next = src_child->next;
+        dst_child = mut_copy_node_shallow(m_doc, src_child, &is_nonempty_ctn);
+        if (unlikely(!dst_child)) {
+            if (stack != stack_buf) m_doc->alc.free(m_doc->alc.ctx, stack);
+            return NULL;
+        }
+
+        if (!f->dst_prev) {
+            f->dst_ctn->uni.ptr = (void *)dst_child;
+        } else {
+            f->dst_prev->next = dst_child;
+        }
+        f->dst_prev = dst_child;
+
+        if (is_nonempty_ctn) {
+            if (unlikely(depth == cap)) {
+                mut_copy_frame *new_stack = (mut_copy_frame *)copy_stack_grow(
+                    &m_doc->alc, stack, stack_buf, &cap, sizeof(*stack));
+                if (unlikely(!new_stack)) {
+                    if (stack != stack_buf) {
+                        m_doc->alc.free(m_doc->alc.ctx, stack);
+                    }
+                    return NULL;
+                }
+                stack = new_stack;
+            }
+            stack[depth].src_last = (const yyjson_mut_val *)src_child->uni.ptr;
+            stack[depth].src_next = stack[depth].src_last;
+            stack[depth].dst_ctn = dst_child;
+            stack[depth].dst_prev = NULL;
+            depth++;
+        }
     }
-    return m_val;
+
+    if (stack != stack_buf) m_doc->alc.free(m_doc->alc.ctx, stack);
+    return root;
 }
 
 yyjson_mut_val *yyjson_mut_val_mut_copy(yyjson_mut_doc *doc,
@@ -2881,75 +2973,172 @@ yyjson_mut_val *yyjson_mut_val_mut_copy(yyjson_mut_doc *doc,
     return NULL;
 }
 
-/* Count values and string bytes, returning false on string size overflow. */
-static bool yyjson_mut_stat(const yyjson_mut_val *val,
-                            usize *val_sum, usize *str_sum) {
-    yyjson_type type = unsafe_yyjson_get_type(val);
-    *val_sum += 1;
-    if (type == YYJSON_TYPE_ARR || type == YYJSON_TYPE_OBJ) {
-        yyjson_mut_val *child = (yyjson_mut_val *)val->uni.ptr;
-        usize len = unsafe_yyjson_get_len(val), i;
-        len <<= (u8)(type == YYJSON_TYPE_OBJ);
-        *val_sum += len;
-        for (i = 0; i < len; i++) {
-            yyjson_type stype = unsafe_yyjson_get_type(child);
-            if (stype == YYJSON_TYPE_STR || stype == YYJSON_TYPE_RAW) {
-                usize str_len = unsafe_yyjson_get_len(child);
-                if (unlikely(str_len >= USIZE_MAX - *str_sum)) return false;
-                *str_sum += str_len + 1;
-            } else if (stype == YYJSON_TYPE_ARR || stype == YYJSON_TYPE_OBJ) {
-                if (!yyjson_mut_stat(child, val_sum, str_sum)) return false;
-                *val_sum -= 1;
-            }
-            child = child->next;
-        }
-    } else if (type == YYJSON_TYPE_STR || type == YYJSON_TYPE_RAW) {
-        usize str_len = unsafe_yyjson_get_len(val);
-        if (unlikely(str_len >= USIZE_MAX - *str_sum)) return false;
-        *str_sum += str_len + 1;
+typedef struct imut_stat_frame {
+    const yyjson_mut_val *cur;
+    usize rem;
+} imut_stat_frame;
+
+/* Count values and string bytes iteratively, returning false on overflow/OOM. */
+static bool yyjson_mut_stat(const yyjson_mut_val *root, const yyjson_alc *alc,
+                            usize val_max, usize *val_sum_out,
+                            usize *str_sum_out) {
+    imut_stat_frame stack_buf[64];
+    imut_stat_frame *stack = stack_buf;
+    usize depth = 0, cap = 64;
+    usize val_sum = 1, str_sum = 0;
+    yyjson_type type = unsafe_yyjson_get_type(root);
+
+    if (unlikely(val_sum > val_max)) return false;
+    if (type == YYJSON_TYPE_STR || type == YYJSON_TYPE_RAW) {
+        usize str_len = unsafe_yyjson_get_len(root);
+        if (unlikely(str_len >= USIZE_MAX - str_sum)) return false;
+        str_sum += str_len + 1;
+        *val_sum_out = val_sum;
+        *str_sum_out = str_sum;
+        return true;
     }
+    if (type == YYJSON_TYPE_ARR || type == YYJSON_TYPE_OBJ) {
+        usize len = unsafe_yyjson_get_len(root);
+        if (len > 0) {
+            if (type == YYJSON_TYPE_OBJ) {
+                if (unlikely(len > USIZE_MAX / 2)) return false;
+                len <<= 1;
+            }
+            stack[0].cur = (const yyjson_mut_val *)root->uni.ptr;
+            stack[0].rem = len;
+            depth = 1;
+        }
+    }
+
+    while (depth > 0) {
+        imut_stat_frame *f = &stack[depth - 1];
+        const yyjson_mut_val *child;
+        yyjson_type stype;
+
+        if (f->rem == 0) {
+            depth--;
+            continue;
+        }
+        child = f->cur;
+        f->cur = child->next;
+        f->rem--;
+
+        if (unlikely(val_sum >= val_max)) goto fail;
+        val_sum++;
+
+        stype = unsafe_yyjson_get_type(child);
+        if (stype == YYJSON_TYPE_STR || stype == YYJSON_TYPE_RAW) {
+            usize str_len = unsafe_yyjson_get_len(child);
+            if (unlikely(str_len >= USIZE_MAX - str_sum)) goto fail;
+            str_sum += str_len + 1;
+        } else if (stype == YYJSON_TYPE_ARR || stype == YYJSON_TYPE_OBJ) {
+            usize clen = unsafe_yyjson_get_len(child);
+            if (clen > 0) {
+                if (stype == YYJSON_TYPE_OBJ) {
+                    if (unlikely(clen > USIZE_MAX / 2)) goto fail;
+                    clen <<= 1;
+                }
+                if (unlikely(depth == cap)) {
+                    imut_stat_frame *new_stack =
+                        (imut_stat_frame *)copy_stack_grow(
+                            alc, stack, stack_buf, &cap, sizeof(*stack));
+                    if (unlikely(!new_stack)) goto fail;
+                    stack = new_stack;
+                }
+                stack[depth].cur = (const yyjson_mut_val *)child->uni.ptr;
+                stack[depth].rem = clen;
+                depth++;
+            }
+        }
+    }
+
+    if (stack != stack_buf) alc->free(alc->ctx, stack);
+    *val_sum_out = val_sum;
+    *str_sum_out = str_sum;
     return true;
+
+fail:
+    if (stack != stack_buf) alc->free(alc->ctx, stack);
+    return false;
 }
 
-/* Copy mutable values to immutable value pool. */
-static usize yyjson_imut_copy(yyjson_val **val_ptr, char **buf_ptr,
-                              const yyjson_mut_val *mval) {
-    yyjson_val *val = *val_ptr;
-    yyjson_type type = unsafe_yyjson_get_type(mval);
-    if (type == YYJSON_TYPE_ARR || type == YYJSON_TYPE_OBJ) {
-        yyjson_mut_val *child = (yyjson_mut_val *)mval->uni.ptr;
-        usize len = unsafe_yyjson_get_len(mval), i;
-        usize val_sum = 1;
-        if (type == YYJSON_TYPE_OBJ) {
-            if (len) child = child->next->next;
-            len <<= 1;
+typedef struct imut_copy_frame {
+    const yyjson_mut_val *cur;
+    yyjson_val *dst_ctn;
+    usize rem;
+} imut_copy_frame;
+
+/* Copy mutable values to immutable value pool iteratively. */
+static bool yyjson_imut_copy(yyjson_val *val_hdr, char *str_hdr,
+                             const yyjson_mut_val *root,
+                             const yyjson_alc *alc, usize *val_read_out) {
+    imut_copy_frame stack_buf[64];
+    imut_copy_frame *stack = stack_buf;
+    usize depth = 0, cap = 64;
+    yyjson_val *val_cur = val_hdr;
+    char *buf_cur = str_hdr;
+    const yyjson_mut_val *mval = root;
+
+    while (true) {
+        yyjson_val *val = val_cur++;
+        yyjson_type type = unsafe_yyjson_get_type(mval);
+
+        if (type == YYJSON_TYPE_ARR || type == YYJSON_TYPE_OBJ) {
+            usize len = unsafe_yyjson_get_len(mval);
+            val->tag = mval->tag;
+            if (len > 0) {
+                const yyjson_mut_val *child =
+                    (const yyjson_mut_val *)mval->uni.ptr;
+                if (type == YYJSON_TYPE_OBJ) {
+                    child = child->next->next;
+                    len <<= 1;
+                } else {
+                    child = child->next;
+                }
+                if (unlikely(depth == cap)) {
+                    imut_copy_frame *new_stack =
+                        (imut_copy_frame *)copy_stack_grow(
+                            alc, stack, stack_buf, &cap, sizeof(*stack));
+                    if (unlikely(!new_stack)) {
+                        if (stack != stack_buf) alc->free(alc->ctx, stack);
+                        return false;
+                    }
+                    stack = new_stack;
+                }
+                stack[depth].cur = child;
+                stack[depth].dst_ctn = val;
+                stack[depth].rem = len;
+                depth++;
+            } else {
+                val->uni.ofs = sizeof(yyjson_val);
+            }
+        } else if (type == YYJSON_TYPE_STR || type == YYJSON_TYPE_RAW) {
+            usize len = unsafe_yyjson_get_len(mval);
+            memcpy((void *)buf_cur, (const void *)mval->uni.str, len);
+            buf_cur[len] = '\0';
+            val->tag = mval->tag;
+            val->uni.str = buf_cur;
+            buf_cur += len + 1;
         } else {
-            if (len) child = child->next;
+            val->tag = mval->tag;
+            val->uni = mval->uni;
         }
-        *val_ptr = val + 1;
-        for (i = 0; i < len; i++) {
-            val_sum += yyjson_imut_copy(val_ptr, buf_ptr, child);
-            child = child->next;
+
+        while (depth > 0 && stack[depth - 1].rem == 0) {
+            yyjson_val *dst_ctn = stack[depth - 1].dst_ctn;
+            dst_ctn->uni.ofs = (usize)((u8 *)val_cur - (u8 *)dst_ctn);
+            depth--;
         }
-        val->tag = mval->tag;
-        val->uni.ofs = val_sum * sizeof(yyjson_val);
-        return val_sum;
-    } else if (type == YYJSON_TYPE_STR || type == YYJSON_TYPE_RAW) {
-        char *buf = *buf_ptr;
-        usize len = unsafe_yyjson_get_len(mval);
-        memcpy((void *)buf, (const void *)mval->uni.str, len);
-        buf[len] = '\0';
-        val->tag = mval->tag;
-        val->uni.str = buf;
-        *val_ptr = val + 1;
-        *buf_ptr = buf + len + 1;
-        return 1;
-    } else {
-        val->tag = mval->tag;
-        val->uni = mval->uni;
-        *val_ptr = val + 1;
-        return 1;
+        if (depth == 0) break;
+
+        mval = stack[depth - 1].cur;
+        stack[depth - 1].cur = mval->next;
+        stack[depth - 1].rem--;
     }
+
+    if (stack != stack_buf) alc->free(alc->ctx, stack);
+    *val_read_out = (usize)(val_cur - val_hdr);
+    return true;
 }
 
 yyjson_doc *yyjson_mut_doc_imut_copy(const yyjson_mut_doc *mdoc,
@@ -2960,7 +3149,7 @@ yyjson_doc *yyjson_mut_doc_imut_copy(const yyjson_mut_doc *mdoc,
 
 yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *mval,
                                      const yyjson_alc *alc) {
-    usize val_num = 0, str_sum = 0, hdr_size, buf_size;
+    usize val_num = 0, str_sum = 0, hdr_size, val_max, buf_size;
     yyjson_doc *doc = NULL;
     yyjson_val *val_hdr = NULL;
 
@@ -2971,11 +3160,12 @@ yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *mval,
     if (!alc) alc = &YYJSON_DEFAULT_ALC;
 
     /* traverse the input value to get pool size */
-    if (!yyjson_mut_stat(mval, &val_num, &str_sum)) return NULL;
+    hdr_size = size_align_up(sizeof(yyjson_doc), sizeof(yyjson_val));
+    val_max = (USIZE_MAX - hdr_size) / sizeof(yyjson_val);
+    if (!yyjson_mut_stat(mval, alc, val_max, &val_num, &str_sum)) return NULL;
     if (unlikely(str_sum == USIZE_MAX)) return NULL; /* dat_read = str_sum + 1 */
 
     /* create doc and val pool */
-    hdr_size = size_align_up(sizeof(yyjson_doc), sizeof(yyjson_val));
     buf_size = hdr_size + val_num * sizeof(yyjson_val);
     doc = (yyjson_doc *)alc->malloc(alc->ctx, buf_size);
     if (!doc) return NULL;
@@ -2995,7 +3185,12 @@ yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *mval,
     }
 
     /* copy vals and strs */
-    doc->val_read = yyjson_imut_copy(&val_hdr, &str_hdr, mval);
+    if (unlikely(!yyjson_imut_copy(val_hdr, str_hdr, mval, alc,
+                                   &doc->val_read))) {
+        if (str_sum > 0) alc->free(alc->ctx, str_hdr);
+        alc->free(alc->ctx, (void *)doc);
+        return NULL;
+    }
     doc->dat_read = str_sum + 1;
     return doc;
 }
