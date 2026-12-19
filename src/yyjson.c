@@ -3622,6 +3622,10 @@ static bool is_truncated_str(u8 *cur, u8 *eof, const char *str,
 static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
                                       yyjson_read_code code,
                                       yyjson_read_flag flg) {
+    if (code == YYJSON_READ_ERROR_MEMORY_ALLOCATION ||
+        code == YYJSON_READ_ERROR_DEPTH) {
+        return false;
+    }
     if (cur >= eof) return true;
     if (code == YYJSON_READ_ERROR_LITERAL) {
         if (is_truncated_str(cur, eof, "true", true) ||
