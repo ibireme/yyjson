@@ -7300,7 +7300,16 @@ fail_alloc:
     *end = saved_end;
     return NULL;
 fail_string:            return_err(cur, INVALID_STRING, msg);
-fail_number:            return_err(cur, INVALID_NUMBER, msg);
+fail_number:
+    /* a number cut off at the end of the available data may still become
+       valid with more data, e.g. a long mantissa that overflows on its own
+       but is followed by a negative exponent in the next chunk */
+    if (unlikely(len < state->buf_len)) {
+        u8 *tmp = cur;
+        while (char_is_num(*tmp) || char_is_exp(*tmp)) tmp++;
+        if (tmp >= end) goto unexpected_end;
+    }
+    return_err(cur, INVALID_NUMBER, msg);
 fail_trailing_comma:    return_err(cur, JSON_STRUCTURE, MSG_COMMA);
 fail_literal_true:      return_err(cur, LITERAL, MSG_CHAR_T);
 fail_literal_false:     return_err(cur, LITERAL, MSG_CHAR_F);
