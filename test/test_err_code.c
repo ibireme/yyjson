@@ -440,6 +440,32 @@ static void test_read_err_code(void) {
     yy_assert(err.code == YYJSON_READ_ERROR_INVALID_NUMBER);
     yy_assert(err.pos == 5);
 
+#if !YYJSON_DISABLE_NON_STANDARD
+    // invalid hex number error position must match read_num_raw()
+    {
+        const char *hex_inputs[] = { "0x", "-0x", "+0x", "0xz" };
+        const yyjson_read_code hex_codes[] = {
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_INVALID_NUMBER
+        };
+        const usize hex_pos[] = { 2, 3, 3, 2 };
+        for (usize i = 0; i < yy_nelems(hex_inputs); i++) {
+            yyjson_read_flag flg = YYJSON_READ_ALLOW_EXT_NUMBER;
+            for (int raw = 0; raw < 2; raw++) {
+                if (raw) flg |= YYJSON_READ_NUMBER_AS_RAW;
+                str = hex_inputs[i];
+                memset(&err, -1, sizeof(err));
+                yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str),
+                                                 flg, NULL, &err));
+                yy_assert(err.code == hex_codes[i]);
+                yy_assert(err.pos == hex_pos[i]);
+            }
+        }
+    }
+#endif
+
 
 
     // -------------------------------------------------------------------------
