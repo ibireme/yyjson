@@ -12,6 +12,33 @@
 #define is_alphabet(x) \
     (('a' <= ((u8)x) && ((u8)x) <= 'z') || ('A' <= ((u8)x) && ((u8)x) <= 'Z'))
 
+#if !YYJSON_DISABLE_READER && \
+    (!YYJSON_READER_DEPTH_LIMIT || YYJSON_READER_DEPTH_LIMIT >= 2)
+typedef struct {
+    int malloc_ok;
+} oom_alc_ctx;
+
+static void *oom_malloc(void *ctx, size_t size) {
+    oom_alc_ctx *c = (oom_alc_ctx *)ctx;
+    if (c->malloc_ok <= 0) return NULL;
+    c->malloc_ok--;
+    return malloc(size);
+}
+
+static void *oom_realloc(void *ctx, void *ptr, size_t old_size, size_t size) {
+    (void)ctx;
+    (void)ptr;
+    (void)old_size;
+    (void)size;
+    return NULL;
+}
+
+static void oom_free(void *ctx, void *ptr) {
+    (void)ctx;
+    free(ptr);
+}
+#endif
+
 
 
 static void test_read_err_code(void) {
@@ -71,6 +98,39 @@ static void test_read_err_code(void) {
     yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str), 0, &alc, &err));
     yy_assert(err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION);
     yy_assert(err.pos == 0);
+
+    // realloc failure at input end must keep MEMORY_ALLOCATION (minify & pretty)
+#if !YYJSON_READER_DEPTH_LIMIT || YYJSON_READER_DEPTH_LIMIT >= 2
+    {
+        const char *oom_inputs[] = { "[0,[", "[\n 0,[" };
+        for (usize i = 0; i < yy_nelems(oom_inputs); i++) {
+            oom_alc_ctx oom_ctx = { 2 };
+            yyjson_alc oom_alc = { oom_malloc, oom_realloc, oom_free, &oom_ctx };
+            str = oom_inputs[i];
+            len = strlen(str);
+            memset(&err, -1, sizeof(err));
+            yy_assert(yyjson_read_opts((char *)str, len, 0, &oom_alc, &err) == NULL);
+            yy_assert(err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION);
+            yy_assert(err.pos == len);
+        }
+#if !YYJSON_DISABLE_INCR_READER
+        {
+            oom_alc_ctx oom_ctx = { 3 };
+            yyjson_alc oom_alc = { oom_malloc, oom_realloc, oom_free, &oom_ctx };
+            yyjson_incr_state *state;
+            str = "[0,[";
+            len = strlen(str);
+            state = yyjson_incr_new((char *)str, len, 0, &oom_alc);
+            yy_assert(state);
+            memset(&err, -1, sizeof(err));
+            yy_assert(yyjson_incr_read(state, len, &err) == NULL);
+            yy_assert(err.code == YYJSON_READ_ERROR_MEMORY_ALLOCATION);
+            yy_assert(err.pos == len);
+            yyjson_incr_free(state);
+        }
+#endif
+    }
+#endif
 
 
 
@@ -640,6 +700,40 @@ static void test_read_err_code(void) {
         memset(&err, -1, sizeof(err));
         yyjson_doc_free(yyjson_read_opts(json, n * 2 + 1, 0, NULL, &err));
         yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
+
+        // depth exceeded at input end must not be reported as UNEXPECTED_END
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_read_opts(json, n, 0, NULL, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
+        yy_assert(err.pos == n);
+
+        // pretty path at input end
+        {
+            char *pjson = (char *)malloc(n + 3);
+            yy_assert(pjson);
+            pjson[0] = '[';
+            pjson[1] = '\n';
+            pjson[2] = ' ';
+            for (i = 1; i < n; i++) pjson[2 + i] = '[';
+            memset(&err, -1, sizeof(err));
+            yy_assert(yyjson_read_opts(pjson, n + 2, 0, NULL, &err) == NULL);
+            yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
+            yy_assert(err.pos == n + 2);
+            free(pjson);
+        }
+
+#if !YYJSON_DISABLE_INCR_READER
+        // incremental reader must report DEPTH immediately (not MORE/UNEXPECTED_END)
+        {
+            yyjson_incr_state *state = yyjson_incr_new(json, n * 2 + 1, 0, NULL);
+            yy_assert(state);
+            memset(&err, -1, sizeof(err));
+            yy_assert(yyjson_incr_read(state, n, &err) == NULL);
+            yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
+            yy_assert(err.pos == n);
+            yyjson_incr_free(state);
+        }
+#endif
         free(json);
     }
 #endif
