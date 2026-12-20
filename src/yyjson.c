@@ -3472,6 +3472,7 @@ static_noinline bool read_num_hex(u8 **ptr, u8 **pre, yyjson_read_flag flg,
     /* check error */
     if (unlikely(i == 0)) {
         *msg = "invalid hex number";
+        *end = cur;
         return false;
     }
 
