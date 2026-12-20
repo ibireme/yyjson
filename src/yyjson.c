@@ -3657,9 +3657,13 @@ static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
     if (code == YYJSON_READ_ERROR_INVALID_STRING) {
         usize len = (usize)(eof - cur);
 
-        /* unicode escape sequence */
+        /* unicode or extended hex escape sequence */
         if (*cur == '\\') {
             if (len == 1) return true;
+            if (has_allow(EXT_ESCAPE) && cur[1] == 'x') {
+                if (len > 3) return false;
+                return len == 2 || char_is_hex(cur[2]);
+            }
             if (len <= 5) {
                 if (*++cur != 'u') return false;
                 for (++cur; cur < eof; cur++) {
