@@ -1800,6 +1800,22 @@ static void test_json_mut_obj_api(void) {
     val = yyjson_mut_obj_get(obj, "yyy");
     yy_assert(yyjson_mut_equals_str(val, "zzz"));
 
+    {
+        yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *o, *v;
+        yy_assert(d && yyjson_mut_doc_set_val_pool_size(d, 3));
+        o = yyjson_mut_obj(d);
+        v = yyjson_mut_int(d, 1);
+        yy_assert(d->val_pool.end - d->val_pool.cur == 1);
+        yy_assert(!yyjson_mut_obj_add_val(d, o, "a", NULL));
+        yy_assert(d->val_pool.end - d->val_pool.cur == 1);
+        yy_assert(yyjson_mut_obj_add_val(d, o, "a", v));
+        yy_assert(d->val_pool.end == d->val_pool.cur);
+        yy_assert(d->val_pool.chunks && !d->val_pool.chunks->next);
+        yy_assert(yyjson_mut_obj_get(o, "a") == v);
+        yyjson_mut_doc_free(d);
+    }
+
     yyjson_mut_obj_clear(obj);
 
 
