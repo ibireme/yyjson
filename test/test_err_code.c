@@ -647,6 +647,34 @@ static void test_read_err_code(void) {
     }
 #endif
 
+#if !YYJSON_DISABLE_NON_STANDARD
+    // truncated vs invalid \x escape with ALLOW_EXT_ESCAPE
+    {
+        const struct {
+            const char *s;
+            yyjson_read_flag flg;
+            yyjson_read_code code;
+            usize pos;
+        } cases[] = {
+            { "\"\\x",   YYJSON_READ_ALLOW_EXT_ESCAPE, YYJSON_READ_ERROR_UNEXPECTED_END, 3 },
+            { "\"\\x1",  YYJSON_READ_ALLOW_EXT_ESCAPE, YYJSON_READ_ERROR_UNEXPECTED_END, 4 },
+            { "\"\\xg",  YYJSON_READ_ALLOW_EXT_ESCAPE, YYJSON_READ_ERROR_INVALID_STRING, 1 },
+            { "\"\\x1g", YYJSON_READ_ALLOW_EXT_ESCAPE, YYJSON_READ_ERROR_INVALID_STRING, 1 },
+            { "\"\\x\"", YYJSON_READ_ALLOW_EXT_ESCAPE, YYJSON_READ_ERROR_INVALID_STRING, 1 },
+            { "\"\\x1\"",YYJSON_READ_ALLOW_EXT_ESCAPE, YYJSON_READ_ERROR_INVALID_STRING, 1 },
+            { "\"\\x",   0,                            YYJSON_READ_ERROR_INVALID_STRING, 1 },
+            { "\"\\x1",  0,                            YYJSON_READ_ERROR_INVALID_STRING, 1 },
+        };
+        for (usize i = 0; i < yy_nelems(cases); i++) {
+            memset(&err, -1, sizeof(err));
+            yyjson_doc_free(yyjson_read_opts((char *)cases[i].s, strlen(cases[i].s),
+                                             cases[i].flg, NULL, &err));
+            yy_assert(err.code == cases[i].code);
+            yy_assert(err.pos == cases[i].pos);
+        }
+    }
+#endif
+
 
 
     // -------------------------------------------------------------------------
