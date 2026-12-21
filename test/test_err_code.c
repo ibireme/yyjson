@@ -150,6 +150,24 @@ static void test_read_err_code(void) {
     yy_assert(err.code == YYJSON_READ_ERROR_EMPTY_CONTENT);
     yy_assert(err.pos == 0);
 
+#if !YYJSON_DISABLE_INCR_READER
+    // incremental reader reports the same error for whitespace-only input,
+    // once all of the input is available
+    str = " \n";
+    {
+        yyjson_incr_state *state = yyjson_incr_new((char *)str, 2, 0, NULL);
+        yy_assert(state);
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_incr_read(state, 1, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_MORE);
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_incr_read(state, 2, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_EMPTY_CONTENT);
+        yy_assert(err.pos == 0);
+        yyjson_incr_free(state);
+    }
+#endif
+
 
 
     // -------------------------------------------------------------------------

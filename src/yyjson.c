@@ -6923,7 +6923,14 @@ doc_begin:
     /* skip empty contents before json document */
     if (unlikely(!char_is_ctn(*cur))) {
         while (char_is_space(*cur)) cur++;
-        if (unlikely(cur >= end)) goto unexpected_end; /* input data is empty */
+        if (unlikely(cur >= end)) {
+            /* whitespace only: empty once all input is available,
+               otherwise more data may still bring a document */
+            if (unlikely(len >= state->buf_len)) {
+                return_err(hdr, EMPTY_CONTENT, "input data is empty");
+            }
+            goto unexpected_end;
+        }
     }
 
     /* allocate memory for document */
