@@ -169,6 +169,7 @@ static void test_read_err_code(void) {
 #endif
 
 
+
     // -------------------------------------------------------------------------
     // Unexpected content after document, such as `[1]abc`.
     str = "[1]abc";
