@@ -1726,6 +1726,24 @@ static void test_ptr_put(void) {
         .create_parent = true,
     });
     test_ptr_op((ptr_data){
+        .op = PTR_OP_SET,
+        .src = empty_root,
+        .ptr = "/a",
+        .val = NULL,
+        .dst = empty_root,
+        .err = YYJSON_PTR_ERR_NULL_ROOT,
+        .create_parent = false,
+    });
+    test_ptr_op((ptr_data){
+        .op = PTR_OP_SET,
+        .src = empty_root,
+        .ptr = "/a",
+        .val = NULL,
+        .dst = empty_root,
+        .err = YYJSON_PTR_ERR_NULL_ROOT,
+        .create_parent = true,
+    });
+    test_ptr_op((ptr_data){
         .op = PTR_OP_REPLACE,
         .src = empty_root,
         .ptr = "/a",
