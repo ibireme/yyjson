@@ -7987,8 +7987,8 @@ yyjson_api_inline bool yyjson_mut_doc_ptr_setx(yyjson_mut_doc *doc,
         return false;
     }
     if (!new_val) {
-        if (!doc->root) {
-            yyjson_ptr_set_err(RESOLVE, "JSON pointer cannot be resolved");
+        if (yyjson_unlikely(!doc->root)) {
+            yyjson_ptr_set_err(NULL_ROOT, "document's root is NULL");
             return false;
         }
         return !!unsafe_yyjson_mut_ptr_removex(doc->root, ptr, len, ctx, err);
