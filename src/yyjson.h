@@ -7585,17 +7585,35 @@ yyjson_api_inline bool yyjson_mut_obj_add_strncpy(yyjson_mut_doc *doc,
 yyjson_api_inline yyjson_mut_val *yyjson_mut_obj_add_arr(yyjson_mut_doc *doc,
                                                          yyjson_mut_val *obj,
                                                          const char *_key) {
-    yyjson_mut_val *key = yyjson_mut_str(doc, _key);
-    yyjson_mut_val *val = yyjson_mut_arr(doc);
-    return yyjson_mut_obj_add(obj, key, val) ? val : NULL;
+    if (yyjson_likely(doc && yyjson_mut_is_obj(obj) && _key)) {
+        yyjson_mut_val *key = unsafe_yyjson_mut_val(doc, 2);
+        if (yyjson_likely(key)) {
+            yyjson_mut_val *val = key + 1;
+            unsafe_yyjson_set_str(key, _key);
+            unsafe_yyjson_set_arr(val, 0);
+            unsafe_yyjson_mut_obj_add(obj, key, val,
+                                      unsafe_yyjson_get_len(obj));
+            return val;
+        }
+    }
+    return NULL;
 }
 
 yyjson_api_inline yyjson_mut_val *yyjson_mut_obj_add_obj(yyjson_mut_doc *doc,
                                                          yyjson_mut_val *obj,
                                                          const char *_key) {
-    yyjson_mut_val *key = yyjson_mut_str(doc, _key);
-    yyjson_mut_val *val = yyjson_mut_obj(doc);
-    return yyjson_mut_obj_add(obj, key, val) ? val : NULL;
+    if (yyjson_likely(doc && yyjson_mut_is_obj(obj) && _key)) {
+        yyjson_mut_val *key = unsafe_yyjson_mut_val(doc, 2);
+        if (yyjson_likely(key)) {
+            yyjson_mut_val *val = key + 1;
+            unsafe_yyjson_set_str(key, _key);
+            unsafe_yyjson_set_obj(val, 0);
+            unsafe_yyjson_mut_obj_add(obj, key, val,
+                                      unsafe_yyjson_get_len(obj));
+            return val;
+        }
+    }
+    return NULL;
 }
 
 yyjson_api_inline bool yyjson_mut_obj_add_val(yyjson_mut_doc *doc,
