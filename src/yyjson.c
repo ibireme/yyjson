@@ -8233,7 +8233,7 @@ static_noinline u8 *write_f64_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
             bool no_pre_zero;
 
             /* fill zeros */
-            memset(buf, '0', 32);
+            memset(buf, '0', 38);
 
             /* not prefixed with zero, e.g. 1.234, 1234.0 */
             no_pre_zero = (dot_ofs > 0);
@@ -8390,7 +8390,7 @@ static_noinline u8 *write_f64_raw_fixed(u8 *buf, u64 raw, yyjson_write_flag flg,
             }
 
             /* fill zeros */
-            memset(buf, '0', 32);
+            memset(buf, '0', 38);
 
             /* the decimal point offset relative to the first digit */
             dot_ofs = sig_len + exp_dec;
