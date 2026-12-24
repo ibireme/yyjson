@@ -1005,8 +1005,43 @@ static void test_incr_split_utf8(void) {
         free(buf);
     }
 }
+
+/* Whitespace that was already skipped must not be scanned again when more data
+   arrives, otherwise long whitespace takes quadratic time. */
+static void test_incr_skipped_whitespace(void) {
+    const char *parts[5][2] = {
+        {"", "[1]"}, {"[", "1]"}, {"{", "\"a\":1}"}, {"{\"a\":", "1}"}, {"[1]", " "}
+    };
+    const char *expected[5] = {"[1]", "[1]", "{\"a\":1}", "{\"a\":1}", "[1]"};
+    char buf[64 + YYJSON_PADDING_SIZE];
+    usize i;
+    for (i = 0; i < 5; i++) {
+        usize pre = strlen(parts[i][0]), len;
+        yyjson_read_err err;
+        yyjson_incr_state *state;
+        yyjson_doc *doc;
+        char *out;
+        memset(buf, 0, sizeof(buf));
+        sprintf(buf, "%s%32s%s", parts[i][0], "", parts[i][1]);
+        len = strlen(buf);
+        state = yyjson_incr_new(buf, len, YYJSON_READ_INSITU, NULL);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, pre + 32, &err);
+        yy_assert(!doc && err.code == YYJSON_READ_ERROR_MORE);
+        memset(buf + pre, 'X', 32); /* fails if this is read again */
+        doc = yyjson_incr_read(state, len, &err);
+        yy_assertf(doc != NULL, "case %d: %s\n", (int)i, err.msg);
+        out = yyjson_write(doc, 0, NULL);
+        yy_assert(out && strcmp(out, expected[i]) == 0);
+        free(out);
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+    }
+}
+
 // yyjson incremental with insitu
 static void test_json_incremental(void) {
+    test_incr_skipped_whitespace();
     test_incr_split_utf8();
     test_incr_raw_number_terminator();
     test_incr_root_number_truncation();
