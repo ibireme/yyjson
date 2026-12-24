@@ -8089,7 +8089,7 @@ yyjson_api_inline yyjson_mut_val *yyjson_mut_doc_ptr_replacex(
     if (yyjson_unlikely(len == 0)) {
         yyjson_mut_val *root = doc->root;
         if (yyjson_unlikely(!root)) {
-            yyjson_ptr_set_err(RESOLVE, "JSON pointer cannot be resolved");
+            yyjson_ptr_set_err(NULL_ROOT, "document's root is NULL");
             return NULL;
         }
         if (ctx) ctx->old = root;

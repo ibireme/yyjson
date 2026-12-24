@@ -1675,7 +1675,7 @@ static void test_ptr_put(void) {
         .ptr = "",
         .val = "1",
         .dst = empty_root,
-        .err = YYJSON_PTR_ERR_RESOLVE,
+        .err = YYJSON_PTR_ERR_NULL_ROOT,
     });
     test_ptr_op((ptr_data){
         .op = PTR_OP_REMOVE,
