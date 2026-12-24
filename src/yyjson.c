@@ -11205,17 +11205,7 @@ yyjson_mut_val *unsafe_yyjson_mut_ptr_replacex(
     cur_val = unsafe_yyjson_mut_ptr_getx(val, ptr, len, ctx, err);
     if (!cur_val) return NULL;
 
-    if (yyjson_mut_is_obj(ctx->ctn)) {
-        yyjson_mut_val *key = ctx->pre->next->next;
-        yyjson_mut_obj_put(ctx->ctn, key, new_val);
-        /* put() may remove a duplicate tail that was the predecessor. */
-        if (((yyjson_mut_val *)ctx->ctn->uni.ptr)->next->next == key) {
-            ctx->pre = (yyjson_mut_val *)ctx->ctn->uni.ptr;
-        }
-    } else {
-        yyjson_ptr_ctx_replace(ctx, new_val);
-    }
-    ctx->old = cur_val;
+    yyjson_ptr_ctx_replace(ctx, new_val);
     return cur_val;
 }
 
@@ -11229,14 +11219,7 @@ yyjson_mut_val *unsafe_yyjson_mut_ptr_removex(
     if (!ctx) ctx = &cur_ctx;
     cur_val = unsafe_yyjson_mut_ptr_getx(val, ptr, len, ctx, err);
     if (cur_val) {
-        if (yyjson_mut_is_obj(ctx->ctn)) {
-            yyjson_mut_val *key = ctx->pre->next->next;
-            yyjson_mut_obj_put(ctx->ctn, key, NULL);
-        } else {
-            yyjson_ptr_ctx_remove(ctx);
-        }
-        ctx->pre = NULL;
-        ctx->old = cur_val;
+        yyjson_ptr_ctx_remove(ctx);
     }
     return cur_val;
 }
