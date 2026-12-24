@@ -509,6 +509,10 @@ Allow object keys without quotes (non-standard), such as `{a:1,b:2}`.
 This extends the ECMAScript IdentifierName rule by allowing any
 non-whitespace character with code point above `U+007F`.
 
+### **YYJSON_READ_ALLOW_UNESCAPED_CTRL**
+Allow unescaped control characters `U+0000` to `U+001F` in strings,
+except for LF and CR (non-standard).
+
 ### **YYJSON_READ_JSON5**
 Allow JSON5 format, see: https://json5.org.
 
@@ -767,7 +771,7 @@ Escape unicode as `\uXXXX`, making the output ASCII-only, for example:
 
 ### **YYJSON_WRITE_LOWERCASE_HEX**
 Use lowercase hex digits in `\uXXXX` escape sequences instead of the default uppercase.
-Only effective when `YYJSON_WRITE_ESCAPE_UNICODE` is also set.
+This applies to escaped control characters such as `\u001f`, and also to non-ASCII characters when `YYJSON_WRITE_ESCAPE_UNICODE` is set.
 
 ### **YYJSON_WRITE_TRAILING_COMMAS**
 Writes a comma after the last element of each non-empty array and object.

@@ -143,6 +143,21 @@ static void test_alc_pool_func(void) {
     alc.free(alc.ctx, ptr[0]);
 
 
+    // null ptr free and realloc
+    alc.free(alc.ctx, NULL);
+    ptr[0] = alc.realloc(alc.ctx, NULL, 0, 64);
+    yy_assert(ptr[0]);
+    memset(ptr[0], 0xAA, 64);
+    ptr[0] = alc.realloc(alc.ctx, ptr[0], 64, 128);
+    yy_assert(ptr[0]);
+    for (int i = 0; i < 64; i++) {
+        yy_assert(((u8 *)ptr[0])[i] == 0xAA);
+    }
+    yy_assert(!alc.realloc(alc.ctx, NULL, 0, BUF_SIZE));
+    alc.free(alc.ctx, ptr[0]);
+    alc.free(alc.ctx, NULL);
+
+
     // random
     memset(ptr, 0, sizeof(ptr));
     memset(ptr_size, 0, sizeof(ptr_size));
@@ -257,6 +272,29 @@ static void test_alc_dyn(void) {
     // new, alloc, destroy
     alc = yyjson_alc_dyn_new();
     ptr[0] = alc->malloc(alc->ctx, 0x100);
+    yy_assert(ptr[0]);
+    memset(ptr[0], 0xFF, 0x100);
+    alc->free(alc->ctx, ptr[0]);
+    yyjson_alc_dyn_free(alc);
+
+
+    // null ptr free and realloc
+    alc = yyjson_alc_dyn_new();
+    yy_assert(alc);
+    alc->free(alc->ctx, NULL);
+    yy_assert(!alc->realloc(alc->ctx, NULL, 0, SIZE_MAX));
+    yy_assert(!alc->realloc(alc->ctx, NULL, 0, SIZE_MAX - 16));
+    ptr[0] = alc->realloc(alc->ctx, NULL, 0, 0x100);
+    yy_assert(ptr[0]);
+    memset(ptr[0], 0xAA, 0x100);
+    ptr[0] = alc->realloc(alc->ctx, ptr[0], 0x100, 0x2000);
+    yy_assert(ptr[0]);
+    for (int i = 0; i < 0x100; i++) {
+        yy_assert(((u8 *)ptr[0])[i] == 0xAA);
+    }
+    alc->free(alc->ctx, ptr[0]);
+    alc->free(alc->ctx, NULL);
+    ptr[0] = alc->realloc(alc->ctx, NULL, 0, 0x100);
     yy_assert(ptr[0]);
     memset(ptr[0], 0xFF, 0x100);
     alc->free(alc->ctx, ptr[0]);

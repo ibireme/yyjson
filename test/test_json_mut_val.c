@@ -1543,7 +1543,13 @@ static void test_json_mut_obj_api(void) {
     yy_assert(yyjson_mut_obj_replace(obj, key, val));
     validate_mut_obj(obj, keys, key_lens, vals, 3);
 
-    // remove {a:30,b:21,c:43,c44} -> {a:30,b:21}
+    // replace(c) -> {a:30,b:21,c:[1]}
+    val = yyjson_mut_arr(doc);
+    yy_assert(yyjson_mut_obj_replace(obj, key, val));
+    yy_assert(yyjson_mut_arr_add_int(doc, val, 1));
+    yy_assert(yyjson_mut_arr_size(yyjson_mut_obj_get(obj, "c")) == 1);
+
+    // remove {a:30,b:21,c:[1],c:44} -> {a:30,b:21}
     set_validate(3, "c", 1, 44);
     new_key_val(3);
     yy_assert(yyjson_mut_obj_add(obj, key, val));
@@ -1793,6 +1799,41 @@ static void test_json_mut_obj_api(void) {
     yy_assert(yyjson_mut_obj_add_val(doc, obj, "yyy", val));
     val = yyjson_mut_obj_get(obj, "yyy");
     yy_assert(yyjson_mut_equals_str(val, "zzz"));
+
+    {
+        yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *o = yyjson_mut_obj(d);
+        yyjson_mut_val *a = yyjson_mut_obj_add_arr(d, o, "a");
+        yyjson_mut_val *sub = yyjson_mut_obj_add_obj(d, o, "b");
+        yy_assert(yyjson_mut_is_arr(a) && yyjson_mut_obj_get(o, "a") == a);
+        yy_assert(yyjson_mut_is_obj(sub) && yyjson_mut_obj_get(o, "b") == sub);
+        yy_assert(!yyjson_mut_obj_add_arr(NULL, o, "c"));
+        yy_assert(!yyjson_mut_obj_add_arr(d, NULL, "c"));
+        yy_assert(!yyjson_mut_obj_add_arr(d, o, NULL));
+        yy_assert(!yyjson_mut_obj_add_arr(d, a, "c"));
+        yy_assert(!yyjson_mut_obj_add_obj(NULL, o, "d"));
+        yy_assert(!yyjson_mut_obj_add_obj(d, NULL, "d"));
+        yy_assert(!yyjson_mut_obj_add_obj(d, o, NULL));
+        yy_assert(!yyjson_mut_obj_add_obj(d, a, "d"));
+        yy_assert(yyjson_mut_obj_size(o) == 2);
+        yyjson_mut_doc_free(d);
+    }
+
+    {
+        yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *o, *v;
+        yy_assert(d && yyjson_mut_doc_set_val_pool_size(d, 3));
+        o = yyjson_mut_obj(d);
+        v = yyjson_mut_int(d, 1);
+        yy_assert(d->val_pool.end - d->val_pool.cur == 1);
+        yy_assert(!yyjson_mut_obj_add_val(d, o, "a", NULL));
+        yy_assert(d->val_pool.end - d->val_pool.cur == 1);
+        yy_assert(yyjson_mut_obj_add_val(d, o, "a", v));
+        yy_assert(d->val_pool.end == d->val_pool.cur);
+        yy_assert(d->val_pool.chunks && !d->val_pool.chunks->next);
+        yy_assert(yyjson_mut_obj_get(o, "a") == v);
+        yyjson_mut_doc_free(d);
+    }
 
     yyjson_mut_obj_clear(obj);
 

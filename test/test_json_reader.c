@@ -29,6 +29,7 @@ static const yyjson_read_flag ALL_FLAGS[] = {
     1 << 11, // YYJSON_READ_ALLOW_EXT_WHITESPACE
     1 << 12, // YYJSON_READ_ALLOW_SINGLE_QUOTED_STR
     1 << 13, // YYJSON_READ_ALLOW_UNQUOTED_KEY
+    1 << 14, // YYJSON_READ_ALLOW_UNESCAPED_CTRL
 };
 
 
@@ -91,8 +92,12 @@ static void test_read_data(const char *path, char *dat, usize len,
     // test write again
 #if !YYJSON_DISABLE_WRITER
     if (doc) {
-        write_doc_again(doc, YYJSON_WRITE_INF_AND_NAN_AS_NULL);
-        write_doc_again(doc, YYJSON_WRITE_INF_AND_NAN_AS_NULL | YYJSON_WRITE_PRETTY);
+        yyjson_write_flag wflg = YYJSON_WRITE_INF_AND_NAN_AS_NULL;
+        if (flg & YYJSON_READ_ALLOW_INVALID_UNICODE) {
+            wflg |= YYJSON_WRITE_ALLOW_INVALID_UNICODE;
+        }
+        write_doc_again(doc, wflg);
+        write_doc_again(doc, wflg | YYJSON_WRITE_PRETTY);
     }
 #endif
     yyjson_doc_free(doc);
@@ -242,10 +247,11 @@ static void test_json_yyjson(void) {
         bool has_ext_ws     = yy_str_contains(name, "(ext_ws)");
         bool has_str_sq     = yy_str_contains(name, "(str_sq)");
         bool has_str_uq     = yy_str_contains(name, "(str_uq)");
+        bool has_ctrl       = yy_str_contains(name, "(ctrl)");
         bool has_non_std = (has_bighex | has_comma | has_comment |
                             has_inf | has_nan | has_str_err | has_bom |
                             has_ext_num | has_ext_esc |
-                            has_ext_ws | has_str_sq | has_str_uq);
+                            has_ext_ws | has_str_sq | has_str_uq | has_ctrl);
 
         // test all flag combination
         u32 flg_num = (u32)yy_nelems(ALL_FLAGS);
@@ -278,6 +284,8 @@ static void test_json_yyjson(void) {
             pass &= !has_ext_ws     || (flg & (YYJSON_READ_ALLOW_EXT_WHITESPACE));
             pass &= !has_str_sq     || (flg & (YYJSON_READ_ALLOW_SINGLE_QUOTED_STR));
             pass &= !has_str_uq     || (flg & (YYJSON_READ_ALLOW_UNQUOTED_KEY));
+            pass &= !has_ctrl       || (flg & (YYJSON_READ_ALLOW_UNESCAPED_CTRL |
+                                               YYJSON_READ_ALLOW_INVALID_UNICODE));
 #if YYJSON_DISABLE_NON_STANDARD
             pass &= !has_non_std;
             pass &= !has_bignum     || (flg & (YYJSON_READ_BIGNUM_AS_RAW |
@@ -537,6 +545,38 @@ static void test_json_whitespace(void) {
 
 
     // ---------------------------------
+    // multi-byte whitespace before object keys
+    validate_whitespace
+    (
+     "{\xC2\xA0\"a\":1,\xE2\x80\xA8\"b\":2}",
+     "{\"a\":1,\"b\":2}", YYJSON_READ_ALLOW_EXT_WHITESPACE);
+    validate_whitespace
+    (
+     "{\xC2\xA0\"a\":1,\xE2\x80\xA8\"b\":2}",
+     "{\"a\":1,\"b\":2}", YYJSON_READ_JSON5);
+    validate_whitespace
+    (
+     "{\xC2\xA0" "a:1,\xE3\x80\x80" "b:2\xEF\xBB\xBF}",
+     "{\"a\":1,\"b\":2}", YYJSON_READ_JSON5);
+    validate_whitespace
+    (
+     "{\xE2\x80\xA8}",
+     "{}", YYJSON_READ_JSON5);
+    validate_whitespace
+    (
+     "{\"a\":1,\xC2\xA0}",
+     "{\"a\":1}", YYJSON_READ_JSON5);
+    validate_whitespace
+    (
+     "{\xC2\xA0:1}",
+     NULL, YYJSON_READ_JSON5);
+    validate_whitespace
+    (
+     "{\xC2\xA0" "a:1}",
+     "{\"\xC2\xA0" "a\":1}", YYJSON_READ_ALLOW_UNQUOTED_KEY);
+
+
+    // ---------------------------------
     // BOM head
     validate_whitespace
     (
@@ -688,7 +728,8 @@ static char *create_json(usize obj_len, usize arr_len) {
         if (!yy_buf_append(&buf, (u8 *)"]", 1)) goto error;
     }
     if (!yy_buf_append(&buf, (u8 *)"}", 1)) goto error;
-    if (!yy_buf_append(&buf, (u8 *)"\0\0\0\0", 4)) goto error;
+    u8 pad[YYJSON_PADDING_SIZE] = { 0 };
+    if (!yy_buf_append(&buf, pad, sizeof(pad))) goto error;
     return (char *)buf.hdr;
 
 error:
@@ -769,7 +810,7 @@ static void test_incr_insitu_end_byte(void) {
     yyjson_doc *doc;
 
     {
-        char buf[] = "[1]x\0\0\0\0";
+        char buf[4 + YYJSON_PADDING_SIZE] = "[1]x";
         state = yyjson_incr_new(buf, 4,
                                YYJSON_READ_INSITU | YYJSON_READ_STOP_WHEN_DONE,
                                NULL);
@@ -783,7 +824,7 @@ static void test_incr_insitu_end_byte(void) {
     }
 
     {
-        char buf[] = "[1,x]\0\0\0\0";
+        char buf[5 + YYJSON_PADDING_SIZE] = "[1,x]";
         state = yyjson_incr_new(buf, 5, YYJSON_READ_INSITU, NULL);
         yy_assert(state != NULL);
         doc = yyjson_incr_read(state, 4, &err);
@@ -794,7 +835,7 @@ static void test_incr_insitu_end_byte(void) {
     }
 
     {
-        char buf[] = "[1,\0\0\0\0";
+        char buf[3 + YYJSON_PADDING_SIZE] = "[1,";
         state = yyjson_incr_new(buf, 3, YYJSON_READ_INSITU, NULL);
         yy_assert(state != NULL);
         buf[3] = 'X';
@@ -806,7 +847,7 @@ static void test_incr_insitu_end_byte(void) {
     }
 
     {
-        char buf[] = "[1,2]\0\0\0\0";
+        char buf[5 + YYJSON_PADDING_SIZE] = "[1,2]";
         state = yyjson_incr_new(buf, 5, YYJSON_READ_INSITU, NULL);
         yy_assert(state != NULL);
         doc = yyjson_incr_read(state, 3, &err);
@@ -821,7 +862,7 @@ static void test_incr_insitu_end_byte(void) {
     }
 
     {
-        char buf[] = "[\"a\\n\",12]x\0\0\0\0";
+        char buf[11 + YYJSON_PADDING_SIZE] = "[\"a\\n\",12]x";
         yyjson_val *root, *str, *raw;
         usize len = strlen(buf);
         state = yyjson_incr_new(buf, len,
@@ -842,7 +883,7 @@ static void test_incr_insitu_end_byte(void) {
     }
 
     {
-        char buf[] = "123\0\0\0\0";
+        char buf[3 + YYJSON_PADDING_SIZE] = "123";
         state = yyjson_incr_new(buf, 3,
                                YYJSON_READ_INSITU | YYJSON_READ_NUMBER_AS_RAW,
                                NULL);
@@ -924,11 +965,59 @@ static void test_incr_trailing_content(void) {
     }
 }
 
+static void test_incr_split_utf8(void) {
+    static const char *cases[] = {
+        "\"\xC3\xA9\"",
+        "\"\xE4\xB8\xAD\"",
+        "\"\xF0\x9F\x98\x80\"",
+        "\"a\xC3\xA9\xE4\xB8\xAD\xF0\x9F\x98\x80z\""
+    };
+    usize n = sizeof(cases) / sizeof(cases[0]);
+    usize i;
+    for (i = 0; i < n; i++) {
+        const char *json = cases[i];
+        usize len = strlen(json);
+        usize cap = len + YYJSON_PADDING_SIZE + 8;
+        char *buf = (char *)malloc(cap);
+        yyjson_incr_state *state;
+        yyjson_doc *doc = NULL;
+        yyjson_read_err err;
+        usize read_len;
+        yy_assert(buf != NULL);
+        memset(buf, '"', cap);
+        memcpy(buf, json, len);
+
+        state = yyjson_incr_new(buf, len,
+                                YYJSON_READ_INSITU | YYJSON_READ_STOP_WHEN_DONE,
+                                NULL);
+        yy_assert(state != NULL);
+        for (read_len = 1; read_len <= len; read_len++) {
+            doc = yyjson_incr_read(state, read_len, &err);
+            if (read_len < len) {
+                yy_assertf(doc == NULL && err.code == YYJSON_READ_ERROR_MORE,
+                           "split UTF-8 completed early at len=%zu for case %zu\n",
+                           read_len, i);
+            } else {
+                yy_assertf(doc != NULL,
+                           "split UTF-8 failed at full len=%zu for case %zu: %s\n",
+                           read_len, i, err.msg ? err.msg : "");
+            }
+        }
+        yy_assert(yyjson_is_str(yyjson_doc_get_root(doc)));
+        yy_assert(yyjson_get_len(yyjson_doc_get_root(doc)) == len - 2);
+        yy_assert(memcmp(yyjson_get_str(yyjson_doc_get_root(doc)),
+                         json + 1, len - 2) == 0);
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+        free(buf);
+    }
+}
 #endif
 
 // yyjson incremental with insitu
 static void test_json_incremental(void) {
 #if !YYJSON_DISABLE_INCR_READER
+    test_incr_split_utf8();
     test_incr_raw_number_terminator();
     test_incr_root_number_truncation();
     test_incr_insitu_end_byte();

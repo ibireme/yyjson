@@ -1726,6 +1726,24 @@ static void test_ptr_put(void) {
         .create_parent = true,
     });
     test_ptr_op((ptr_data){
+        .op = PTR_OP_SET,
+        .src = empty_root,
+        .ptr = "/a",
+        .val = NULL,
+        .dst = empty_root,
+        .err = YYJSON_PTR_ERR_NULL_ROOT,
+        .create_parent = false,
+    });
+    test_ptr_op((ptr_data){
+        .op = PTR_OP_SET,
+        .src = empty_root,
+        .ptr = "/a",
+        .val = NULL,
+        .dst = empty_root,
+        .err = YYJSON_PTR_ERR_NULL_ROOT,
+        .create_parent = true,
+    });
+    test_ptr_op((ptr_data){
         .op = PTR_OP_REPLACE,
         .src = empty_root,
         .ptr = "/a",
@@ -2696,6 +2714,27 @@ static void test_ptr_put(void) {
         .ctn = "{\"b\":2,\"c\":4}",
         .old = "1",
     });
+    test_ptr_op((ptr_data){
+        .op = PTR_OP_SET,
+        .src = "{\"a\":1,\"b\":2,\"a\":3}",
+        .ptr = "/a",
+        .val = "4",
+        .dst = "{\"a\":4,\"b\":2}",
+        .ctn = "{\"a\":4,\"b\":2}",
+        .pre = "\"b\"",
+        .old = "1",
+        .create_parent = true,
+    });
+    test_ptr_op((ptr_data){
+        .op = PTR_OP_REPLACE,
+        .src = "{\"a\":1,\"b\":2,\"a\":3}",
+        .ptr = "/a",
+        .val = "4",
+        .dst = "{\"a\":4,\"b\":2}",
+        .ctn = "{\"a\":4,\"b\":2}",
+        .pre = "\"b\"",
+        .old = "1",
+    });
 
     // ---------------------------------
     // special key (escaped character)
@@ -2872,6 +2911,19 @@ static void test_ptr_ctx(void) {
         .op = PTR_OP_ADD,
         .src = "{\"a\":1}",
         .ptr = "/b",
+        .val = "2",
+        .dst = "{\"a\":1}",
+        .ctn = "{\"a\":1}",
+        .err = 1,
+    });
+
+    // ---------------------------------
+    // invalid param (non-string key)
+    test_ctx_op((ptr_data){
+        .op = PTR_OP_ADD,
+        .src = "{\"a\":1}",
+        .ptr = "/b",
+        .key = "[1]",
         .val = "2",
         .dst = "{\"a\":1}",
         .ctn = "{\"a\":1}",
@@ -3262,6 +3314,29 @@ static void test_ptr_ctx(void) {
         .ctn = "{\"a\":1,\"b\":2}",
         .err = 1,
     });
+
+    // ---------------------------------
+    // object context after replacing duplicate keys
+    {
+        const char *json = "{\"a\":1,\"b\":2,\"a\":3}";
+        yyjson_doc *idoc = yyjson_read(json, strlen(json), 0);
+        yyjson_mut_doc *doc = yyjson_doc_mut_copy(idoc, NULL);
+        yyjson_ptr_ctx ctx;
+        yyjson_doc *copy;
+
+        yy_assert(yyjson_mut_doc_ptr_setx(doc, "/a", 2,
+                                         yyjson_mut_int(doc, 4), false,
+                                         &ctx, NULL));
+        yy_assert(yyjson_ptr_ctx_remove(&ctx));
+        assert_mut_doc_eq(doc, "{\"b\":2}");
+
+        copy = yyjson_mut_doc_imut_copy(doc, NULL);
+        assert_val_eq(yyjson_doc_get_root(copy), "{\"b\":2}");
+
+        yyjson_doc_free(copy);
+        yyjson_mut_doc_free(doc);
+        yyjson_doc_free(idoc);
+    }
 }
 
 static void test_ptr_get_type(void) {

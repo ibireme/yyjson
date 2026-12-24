@@ -1074,6 +1074,37 @@ static void test_extended_escape(void) {
 
 
 /*==============================================================================
+ * MARK: - Unescaped Control Characters
+ *============================================================================*/
+
+static void test_unescaped_ctrl(void) {
+#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_NON_STANDARD
+    for (int c = 0; c < 0x20; c++) {
+        char buf[] = { 'a', (char)c, 'b', '\0' };
+        string_set set = { { buf, 3 }, { buf, 3 } };
+        if (c == '\n' || c == '\r') set.esc_non.str = NULL;
+        validate_str_esc('"', set, YYJSON_READ_ALLOW_UNESCAPED_CTRL);
+        validate_str_esc('\'', set, YYJSON_READ_JSON5);
+        set.esc_non.str = NULL;
+        validate_str_esc('"', set, 0);
+    }
+
+    yy_assert(!yyjson_read("\"\0", 2, YYJSON_READ_ALLOW_UNESCAPED_CTRL));
+
+#if !YYJSON_DISABLE_WRITER
+    const char str[] = "{\"\ta\":\"b\0\"}";
+    yyjson_doc *doc = yyjson_read(str, sizeof(str) - 1, YYJSON_READ_JSON5);
+    char *ret = yyjson_write(doc, 0, NULL);
+    yy_assert(ret && strcmp(ret, "{\"\\ta\":\"b\\u0000\"}") == 0);
+    free(ret);
+    yyjson_doc_free(doc);
+#endif
+#endif
+}
+
+
+
+/*==============================================================================
  * MARK: - Single-quoted String
  *============================================================================*/
 
@@ -1450,6 +1481,35 @@ static void test_unquoted_key(void) {
     }, YYJSON_READ_ALLOW_INVALID_UNICODE);
 }
 
+/// Invalid UTF-8 read with `ALLOW_INVALID_UNICODE` should still be rejected
+/// by the writer unless the writer also allows it.
+static void test_invalid_unicode_write(void) {
+#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_WRITER && \
+    !YYJSON_DISABLE_NON_STANDARD && !YYJSON_DISABLE_UTF8_VALIDATION
+    const char *str = "[\"abc\x80\",\"\xff\"]";
+    yyjson_doc *doc;
+    yyjson_mut_doc *mdoc;
+    char *ret;
+
+    doc = yyjson_read(str, strlen(str), YYJSON_READ_ALLOW_INVALID_UNICODE);
+    mdoc = yyjson_doc_mut_copy(doc, NULL);
+    yy_assert(doc && mdoc);
+
+    yy_assert(!yyjson_write(doc, 0, NULL));
+    yy_assert(!yyjson_mut_write(mdoc, 0, NULL));
+
+    ret = yyjson_write(doc, YYJSON_WRITE_ALLOW_INVALID_UNICODE, NULL);
+    yy_assert(ret && strcmp(ret, str) == 0);
+    free(ret);
+    ret = yyjson_mut_write(mdoc, YYJSON_WRITE_ALLOW_INVALID_UNICODE, NULL);
+    yy_assert(ret && strcmp(ret, str) == 0);
+    free(ret);
+
+    yyjson_mut_doc_free(mdoc);
+    yyjson_doc_free(doc);
+#endif
+}
+
 
 
 /*==============================================================================
@@ -1459,6 +1519,8 @@ static void test_unquoted_key(void) {
 yy_test_case(test_string) {
     test_read_write();
     test_extended_escape();
+    test_unescaped_ctrl();
     test_single_quoted_string();
     test_unquoted_key();
+    test_invalid_unicode_write();
 }
