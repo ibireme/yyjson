@@ -1802,6 +1802,25 @@ static void test_json_mut_obj_api(void) {
 
     {
         yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
+        yyjson_mut_val *o = yyjson_mut_obj(d);
+        yyjson_mut_val *a = yyjson_mut_obj_add_arr(d, o, "a");
+        yyjson_mut_val *sub = yyjson_mut_obj_add_obj(d, o, "b");
+        yy_assert(yyjson_mut_is_arr(a) && yyjson_mut_obj_get(o, "a") == a);
+        yy_assert(yyjson_mut_is_obj(sub) && yyjson_mut_obj_get(o, "b") == sub);
+        yy_assert(!yyjson_mut_obj_add_arr(NULL, o, "c"));
+        yy_assert(!yyjson_mut_obj_add_arr(d, NULL, "c"));
+        yy_assert(!yyjson_mut_obj_add_arr(d, o, NULL));
+        yy_assert(!yyjson_mut_obj_add_arr(d, a, "c"));
+        yy_assert(!yyjson_mut_obj_add_obj(NULL, o, "d"));
+        yy_assert(!yyjson_mut_obj_add_obj(d, NULL, "d"));
+        yy_assert(!yyjson_mut_obj_add_obj(d, o, NULL));
+        yy_assert(!yyjson_mut_obj_add_obj(d, a, "d"));
+        yy_assert(yyjson_mut_obj_size(o) == 2);
+        yyjson_mut_doc_free(d);
+    }
+
+    {
+        yyjson_mut_doc *d = yyjson_mut_doc_new(NULL);
         yyjson_mut_val *o, *v;
         yy_assert(d && yyjson_mut_doc_set_val_pool_size(d, 3));
         o = yyjson_mut_obj(d);
