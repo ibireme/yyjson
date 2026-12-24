@@ -19,11 +19,11 @@ The library provides two ways to work with JSON:
 |--|-----|-----------|
 | Read | `yyjson_read*` | `yyjson_sr_*` |
 | Write / build | `yyjson_write*` | `yyjson_sw_*` |
-| Memory | Grows with the document | Does not depend on the document size |
+| Memory | Grows with document size | Can stay constant as the document grows |
 | Access | Random access after parsing | Forward-only, one pass |
 
-Use the DOM API when the whole document needs to be in memory, with random access and the ability to modify it.<br/>
-Use the streaming API when memory usage must stay bounded, or the data only needs to be read or written once, in order. See "Streaming JSON" for details.
+Use the DOM API when you need random access or need to modify the document.<br/>
+Use the streaming API to read selected values in one pass or write JSON without building a document. See "Streaming JSON" for details.
 
 ## API for DOM data
 
@@ -335,9 +335,9 @@ The complete list of error codes (`yyjson_read_code`):
 | 13 | `YYJSON_READ_ERROR_FILE_READ` | Failed to read a file. |
 | 14 | `YYJSON_READ_ERROR_MORE` | Incomplete input during incremental parsing; state is preserved for continuation. |
 | 15 | `YYJSON_READ_ERROR_DEPTH` | Nesting depth exceeded the reader's effective limit. |
-| 16 | `YYJSON_READ_ERROR_BUFFER_LIMIT` | The streaming reader buffer is too small (a fixed pool is used up). |
-| 17 | `YYJSON_READ_ERROR_STREAMING_IO` | A streaming input callback or file read failed. |
-| 18 | `YYJSON_READ_ERROR_VALUE_LENGTH` | A value is longer than the limit of `yyjson_sr_opts.max_val_len`. |
+| 16 | `YYJSON_READ_ERROR_VALUE_LENGTH` | A value is longer than the limit of `yyjson_sr_opts.max_val_len`. |
+| 17 | `YYJSON_READ_ERROR_BUFFER_LIMIT` | The streaming reader buffer is too small (a fixed pool is used up). |
+| 18 | `YYJSON_READ_ERROR_STREAMING_IO` | A streaming input callback or file read failed. |
 
 ## Reader flag
 The library provides a set of flags for JSON reader.<br/>
@@ -361,7 +361,7 @@ This is the default flag for JSON reader (RFC-8259 or ECMA-404 compliant):
 ### **YYJSON_READ_INSITU**
 Read the input data in-situ.<br/>
 
-This option allows the reader to modify and use the input data to store string values, which can slightly improve reading speed. However, the caller must ensure that the input data is held until the document is freed. The input data must be padded with at least `YYJSON_PADDING_SIZE` zero bytes, while the input length remains unchanged.
+This option allows the reader to modify and use the input data to store string values, which can slightly improve reading speed. The caller must keep the input data until the document is freed. The input data and at least `YYJSON_PADDING_SIZE` bytes after it must be writable. The input length does not include the padding.
 
 Sample code:
 
@@ -1659,134 +1659,186 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
 ---------------
 # Streaming JSON
 
-The streaming API reads and writes JSON one value at a time without building a document.<br/>
-It can be used to process large JSON files, NDJSON, or selected fields of a document.
+The streaming API reads and writes JSON one value at a time, without building a document.<br/>
+You can skip the values you don't need, or write JSON directly to a buffer, file or callback.
 
-The reader processes values in input order. The writer outputs values in the order they are written.<br/>
-Memory usage depends on the value length and nesting depth rather than the total document size.
-
-Note: Non-standard JSON features are not supported.<br/>
-Skipped values are not fully validated, see `Streaming limitations`.
+It is well suited for large files, NDJSON, and one-pass data extraction.<br/>
+Only standard JSON is supported (JSON5 is not supported).
 
 
-## String values
-Strings follow the same convention as the DOM API: no suffix takes a null-terminated string, `n` takes a string with length.<br/>
-String data is returned as a `yyjson_sv` string view:
+## Quick start
 
-```c
-typedef struct yyjson_sv {
-    const char *ptr;
-    size_t len;
-} yyjson_sv;
-
-yyjson_sv yyjson_sv_make(const char *str, size_t len);
-bool yyjson_sv_equals_str(yyjson_sv sv, const char *str);
-bool yyjson_sv_equals_strn(yyjson_sv sv, const char *str, size_t len);
-```
-
-
-## Streaming reader
-
-The reader always works on one **current value**: the root value after init, an element after `arr_next()`, or a member value after `obj_next()` / `obj_find()`.<br/>
-Read it, skip it, or begin it as an array or object, then move on to the next one. An unread value is skipped automatically when you move on.
-
-### Initialize a reader
-
-The `src` is a UTF-8 string, null-terminator is not required. It will not be modified unless `YYJSON_READ_INSITU` is used.<br/>
-The `len` is the byte length of `src`.<br/>
-The `read` is a callback to fill the input buffer, see below.<br/>
-The `seek` is a callback to move the input position, pass NULL if you don't need it, see `Find object members`.<br/>
-The `ctx` is the user context passed to the callbacks.<br/>
-The `fp` is a file pointer. Reading starts at its current position. The file is not closed.<br/>
-The `opts` is reader options, pass NULL to use the defaults, see `Reader options`.<br/>
-The `alc` is memory allocator, pass NULL to use the default allocator, see `Streaming memory` for details.<br/>
-Returns true on success.
-
-```c
-bool yyjson_sr_init_mem(yyjson_sr *sr, char *src, size_t len,
-                        const yyjson_sr_opts *opts, const yyjson_alc *alc);
-
-bool yyjson_sr_init_cb(yyjson_sr *sr, yyjson_sr_read_cb read,
-                       yyjson_sr_seek_cb seek, void *ctx,
-                       const yyjson_sr_opts *opts, const yyjson_alc *alc);
-
-bool yyjson_sr_init_fp(yyjson_sr *sr, FILE *fp,
-                       const yyjson_sr_opts *opts, const yyjson_alc *alc);
-
-// Release the reader and free its memory.
-void yyjson_sr_free(yyjson_sr *sr);
-```
-
-The callbacks:
-
-```c
-// Fill `dst` with up to `cap` bytes and return the number of bytes written.
-// Return 0 at the end of the input, or (size_t)-1 if an error occurs.
-typedef size_t (*yyjson_sr_read_cb)(void *ctx, void *dst, size_t cap);
-
-// Move the next read to the byte offset `pos`, counted from the start of the
-// input. Return true on success, or false if the position cannot be reached.
-typedef bool (*yyjson_sr_seek_cb)(void *ctx, uint64_t pos);
-```
-
-When the reader is no longer used, call `yyjson_sr_free()` to free its memory. It can also be called after initialization fails or more than once. Free the reader before initializing it again.
-
-File input uses buffered reads, which may wait for more data from a pipe. For a pipe or socket, use `yyjson_sr_init_cb()` to control how input is read.<br/>
-File seeking uses `ftell()` and `fseek()`. Rewind is unavailable if the initial file position cannot be obtained. Seek offsets from the start of the file must fit in `long`.
-
-Sample code:
+Read an object from a JSON string. This works even if the keys are in a different order or there are extra fields:
 
 ```c
 const char *json = "{\"title\":\"Up\",\"year\":2009,\"rating\":8.3}";
+yyjson_sv key, title;
+int64_t year = 0;
+double rating = 0;
+
 yyjson_sr sr;
-if (yyjson_sr_init_mem(&sr, (char *)json, strlen(json), NULL, NULL)) {
-    yyjson_sr_obj_begin(&sr);
-    yyjson_sv title = yyjson_sr_obj_read_str(&sr, "title");
-    if (title.ptr) printf("title: %s\n", title.ptr); // use the view now
-    int64_t year = yyjson_sr_obj_read_sint(&sr, "year");
-    double rating = yyjson_sr_obj_read_real(&sr, "rating");
-    yyjson_sr_obj_end(&sr);
-    if (yyjson_sr_finish(&sr)) {
-        printf("year: %d, rating: %.1f\n", (int)year, rating);
+yyjson_sr_init_mem(&sr, (char *)json, strlen(json), NULL, NULL);
+yyjson_sr_obj_begin(&sr);
+while (yyjson_sr_obj_next(&sr, &key)) {
+    if (yyjson_sv_equals_str(key, "title")) {
+        title = yyjson_sr_read_str(&sr);
+        // use or copy the string before the next read call
+        if (title.ptr) printf("title: %s\n", title.ptr);
+    } else if (yyjson_sv_equals_str(key, "year")) {
+        year = yyjson_sr_read_sint(&sr);
+    } else if (yyjson_sv_equals_str(key, "rating")) {
+        rating = yyjson_sr_read_real(&sr);
     }
-    // title: Up
-    // year: 2009, rating: 8.3
+    // unread values will be skipped on the next obj_next()
+}
+yyjson_sr_obj_end(&sr);
+
+if (yyjson_sr_finish(&sr)) {
+    // no error
+    printf("year: %d, rating: %.1f\n", (int)year, rating);
 }
 yyjson_sr_free(&sr);
 ```
 
-The numbers above are not checked one by one. If any read fails, `obj_end()` and `finish()` fail as well.<br/>
-The string view is valid only until the next call that advances the reader, so it is used before reading `year`.
+Write an object to a dynamic memory buffer:
+
+```c
+yyjson_sw sw;
+yyjson_sw_init_dyn(&sw, 0, NULL, NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "title", "Up");
+yyjson_sw_obj_write_sint(&sw, "year", 2009);
+yyjson_sw_obj_write_real(&sw, "rating", 8.3);
+yyjson_sw_obj_end(&sw);
+
+if (yyjson_sw_finish(&sw)) {
+    // {"title":"Up","year":2009,"rating":8.3}
+    printf("%s\n", yyjson_sw_data(&sw, NULL));
+}
+yyjson_sw_free(&sw);
+```
+
+In the examples above, you only need to check the return value of `finish()`. The reader and writer keep the first error, even if initialization fails.
+
+
+## Streaming reader
+
+After initialization, the reader points to the root value. You can read the current value or enter an array or object with `arr_begin()` or `obj_begin()`.<br/>
+Use `arr_next()` or `obj_next()` to move to the next element or member, or `obj_find()` to search forward for a key. If you haven't read the current value, these functions will skip it.
+
+If initialization fails, the reader is left in an error state. Later calls will safely fail and keep the first error, so you can check `yyjson_sr_finish()` at the end instead of checking `init` right away.
+
+### Initialize a reader from memory
+
+The `src` should be a UTF-8 string, null-terminator is not required. Keep it valid until reading is finished.<br/>
+By default `src` is not modified, so you can cast a `const char *` to `char *`. If `YYJSON_READ_INSITU` is set, `src` and `YYJSON_PADDING_SIZE` bytes after it must be writable.<br/>
+The `len` is the byte length of `src`, not including padding.<br/>
+The `opts` is reader options, pass NULL if you don't need it.<br/>
+The `alc` is memory allocator, pass NULL if you don't need it, see `Streaming memory` for details.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+bool yyjson_sr_init_mem(yyjson_sr *sr, char *src, size_t len,
+                        const yyjson_sr_opts *opts, const yyjson_alc *alc);
+```
+
+### Initialize a reader from file pointer
+
+The `fp` is the input file pointer. Reading starts from the current position of the file, and the file is not closed.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+When reading from a pipe, `fread()` may wait for more data. For a pipe or socket, use `yyjson_sr_init_cb()` with a callback that returns as soon as data is available.
+
+```c
+bool yyjson_sr_init_fp(yyjson_sr *sr, FILE *fp,
+                       const yyjson_sr_opts *opts, const yyjson_alc *alc);
+```
+
+Sample code:
+
+```c
+FILE *fp = fopen("/tmp/test.json", "rb");
+yyjson_sr sr;
+yyjson_sr_init_fp(&sr, fp, NULL, NULL);
+// read JSON values from &sr ...
+if (!yyjson_sr_finish(&sr)) {
+    // handle read error
+}
+yyjson_sr_free(&sr);
+if (fp) fclose(fp);
+```
+
+### Initialize a reader from callback
+
+The `read` is a callback function used to fill the input buffer. It should write up to `cap` bytes into `dst` and return the number of bytes written. Return `0` at the end of input, or `(size_t)-1` if an error occurs.<br/>
+The `ctx` is a user pointer passed to the callback.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+typedef size_t (*yyjson_sr_read_cb)(void *ctx, void *dst, size_t cap);
+
+bool yyjson_sr_init_cb(yyjson_sr *sr, yyjson_sr_read_cb read, void *ctx,
+                       const yyjson_sr_opts *opts, const yyjson_alc *alc);
+```
+
+Sample code:
+
+```c
+static size_t input_read(void *ctx, void *dst, size_t cap) {
+    FILE *fp = (FILE *)ctx;
+    size_t n = fread(dst, 1, cap, fp);
+    if (n < cap && ferror(fp)) return (size_t)-1;
+    return n;
+}
+
+yyjson_sr sr;
+yyjson_sr_init_cb(&sr, input_read, stdin, NULL, NULL);
+// read JSON values from &sr ...
+if (!yyjson_sr_finish(&sr)) {
+    // handle read error
+}
+yyjson_sr_free(&sr);
+```
+
+### Free the reader
+
+Call `yyjson_sr_free()` to release the memory used by the reader when it is no longer needed. It is safe to call this after initialization fails, or to call it more than once. You should free the reader before initializing it again.
+
+```c
+void yyjson_sr_free(yyjson_sr *sr);
+```
 
 ### Read arrays and objects
 
+The following functions are used to read arrays and objects:
+
 ```c
-// Begin reading an array or object. This consumes the current value.
+// Begin reading an array or object.
 bool yyjson_sr_arr_begin(yyjson_sr *sr);
 bool yyjson_sr_obj_begin(yyjson_sr *sr);
 
-// Move to the next element or member, and make its value the current value.
-// Returns false at the end of the container, or if an error occurs.
+// Move to the next element or member.
+// Returns false when the container ends or if an error occurs.
 // The `key` is unescaped and null-terminated.
 bool yyjson_sr_arr_next(yyjson_sr *sr);
 bool yyjson_sr_obj_next(yyjson_sr *sr, yyjson_sv *key);
 
-// End reading the array or object, unread elements and members are skipped.
+// End reading an array or object. Any unread content will be skipped.
 bool yyjson_sr_arr_end(yyjson_sr *sr);
 bool yyjson_sr_obj_end(yyjson_sr *sr);
 
-// Returns the type of the next value without consuming it.
-// Only the next non-whitespace byte is looked at, so the value is not validated
-// (`nul` is still reported as null). Returns YYJSON_TYPE_NONE at the end of
-// input or on error. An invalid starting byte also returns YYJSON_TYPE_NONE
-// without setting an error.
+// Check the type of the current value from its first byte without consuming it.
+// Returns YYJSON_TYPE_NONE if there is no value or on error.
+// An invalid first byte also returns YYJSON_TYPE_NONE without setting an error.
 yyjson_type yyjson_sr_peek_type(yyjson_sr *sr);
 ```
 
-When `next()` returns false without an error, call `end()` to close the container. Use `yyjson_sr_has_err()` to distinguish the end of the container from an error.<br/>
-The `key` is valid until the next call that advances the reader, including reading its value. Compare or copy it before that.
+After calling `arr_begin()` or `obj_begin()`, loop with `arr_next()` or `obj_next()` until it returns false, then call `arr_end()` or `obj_end()`. You can use `yyjson_sr_has_err()` to check whether the loop ended normally or failed with an error.<br/>
+If you do not read the current value, the next `next()` or `end()` call will skip it automatically.
 
-Sample code (sum an array):
+Sample code 1 (sum an array):
 
 ```c
 int64_t sum = 0;
@@ -1797,23 +1849,7 @@ while (yyjson_sr_arr_next(&sr)) {
 yyjson_sr_arr_end(&sr);
 ```
 
-Sample code (object with unknown keys):
-
-```c
-yyjson_sv key, title;
-yyjson_sr_obj_begin(&sr);
-while (yyjson_sr_obj_next(&sr, &key)) {
-    if (yyjson_sv_equals_str(key, "title")) {
-        title = yyjson_sr_read_str(&sr);
-        if (title.ptr) printf("title: %s\n", title.ptr);
-    } else {
-        yyjson_sr_skip_val(&sr); // not interested, skip it
-    }
-}
-yyjson_sr_obj_end(&sr);
-```
-
-Sample code (array with mixed types):
+Sample code 2 (array with mixed types):
 
 ```c
 yyjson_sr_arr_begin(&sr);
@@ -1829,9 +1865,23 @@ yyjson_sr_arr_end(&sr);
 
 ### Read values
 
+Strings and raw JSON text are returned as a `yyjson_sv` string view:
+
 ```c
-// Read the current value. Each function consumes it.
-// On error, they return 0, false, or {NULL, 0}.
+typedef struct yyjson_sv {
+    const char *ptr;
+    size_t len;
+} yyjson_sv;
+
+yyjson_sv yyjson_sv_make(const char *str, size_t len);
+bool yyjson_sv_equals(yyjson_sv a, yyjson_sv b);
+bool yyjson_sv_equals_str(yyjson_sv sv, const char *str);
+bool yyjson_sv_equals_strn(yyjson_sv sv, const char *str, size_t len);
+```
+
+The following functions read or skip the current value. On error, they return `0`, `false`, `{NULL, 0}`, or a `yyjson_val` with type `YYJSON_TYPE_NONE`:
+
+```c
 yyjson_sv yyjson_sr_read_str(yyjson_sr *sr);
 uint64_t yyjson_sr_read_uint(yyjson_sr *sr);
 int64_t yyjson_sr_read_sint(yyjson_sr *sr);
@@ -1839,44 +1889,43 @@ double yyjson_sr_read_real(yyjson_sr *sr);
 bool yyjson_sr_read_bool(yyjson_sr *sr);
 bool yyjson_sr_read_null(yyjson_sr *sr);
 
-// Returns the number or scalar as a `yyjson_val`.
-// Returns type YYJSON_TYPE_NONE on error.
+// Read a number or scalar into a DOM `yyjson_val`.
+// You can inspect it with `yyjson_get_xxx()` and `yyjson_is_xxx()`.
 yyjson_val yyjson_sr_read_num(yyjson_sr *sr);
 yyjson_val yyjson_sr_read_scalar(yyjson_sr *sr);
 
-// Returns the current value as raw JSON text, without parsing it.
+// Read the current value as raw JSON text without parsing it.
 yyjson_sv yyjson_sr_read_raw(yyjson_sr *sr);
 
-// Skip the current value, whatever it is.
+// Skip the current value of any size and depth without extra memory.
 bool yyjson_sr_skip_val(yyjson_sr *sr);
 ```
 
-- `read_uint()` and `read_sint()` accept only an integer in the range of the type. A fraction, an exponent (such as `1e2`), or an overflow is an error.
-- `read_real()` accepts any number. If the number overflows to infinity, it is an error.
-- `read_bool()` returns the JSON value, so `false` can also mean an error. Check `yyjson_sr_has_err()` if it matters.
-- `read_num()` and `read_scalar()` return a `yyjson_val` (the DOM value type), so the `yyjson_get_xxx()` and `yyjson_is_xxx()` functions can be used on it. A number is read as in the DOM reader, and may be RAW with a `YYJSON_READ_XXX_AS_RAW` flag. `read_scalar()` accepts any value except an array or object.
-- `read_raw()` returns the text of the value exactly as in the input, it may not be null-terminated.
-- `skip_val()` skips a value of any size and depth, no extra memory is needed.
+- `yyjson_sr_read_uint()` and `yyjson_sr_read_sint()` only accept integers in range, without a fraction or exponent (such as `1e2`). `yyjson_sr_read_uint()` does not accept a minus sign, even for `-0`.
+- `yyjson_sr_read_real()` accepts both integers and floating-point numbers. Overflow to infinity will report an error.
+- `yyjson_sr_read_bool()` returns `false` both for JSON `false` and on error. Check `yyjson_sr_has_err()` if you need to distinguish them.
+- `yyjson_sr_read_scalar()` accepts any value except an array or object. Both `yyjson_sr_read_num()` and `yyjson_sr_read_scalar()` support `YYJSON_READ_NUMBER_AS_RAW` and `YYJSON_READ_BIGNUM_AS_RAW`.
 
-Returned strings and raw text borrow memory from the reader. This also applies to string and raw data in a returned `yyjson_val`. The data is valid until the next operation that advances or modifies the reader. A key from `obj_next()` is also invalidated by reading its value. Copy the data if you need it longer.
+Note: String and raw data returned by the reader, including the data in a `yyjson_val`, are valid until the reader advances or is freed. For example, use or copy the key returned by `obj_next()` before reading its value. Strings and keys are null-terminated, while raw data may not be null-terminated.
 
 ### Find object members
 
+Choose the method that fits your JSON structure:
+
+| Case | Recommended API |
+|------|-----------------|
+| Unknown key order or optional fields | `yyjson_sr_obj_next()` |
+| Known key order and required fields | `yyjson_sr_obj_find()` or `yyjson_sr_obj_read_xxx()` |
+| Large stream, complex random access per object | `yyjson_sr_read_raw()` with `yyjson_read_opts()` |
+
 ```c
-// Find a member by key and make its value the current value.
-// Returns false if the key is not found, or if an error occurs.
+// Find a member by key in the remaining members of the object.
+// Returns false without setting an error if the key is not found.
 bool yyjson_sr_obj_find(yyjson_sr *sr, const char *key);
 bool yyjson_sr_obj_findn(yyjson_sr *sr, const char *key, size_t key_len);
 
-// Begin an object and save its start for rewind searches.
-bool yyjson_sr_obj_begin_rewind(yyjson_sr *sr, uint64_t *start);
-
-// Find a member by key, searching again from `start` if needed.
-bool yyjson_sr_obj_find_rewind(yyjson_sr *sr, const char *key, uint64_t start);
-bool yyjson_sr_obj_find_rewindn(yyjson_sr *sr, const char *key,
-                                size_t key_len, uint64_t start);
-
-// Find a required member and read it. The member must exist and match the type.
+// Find a required member in document order and read its value.
+// Reports an error if the key is missing or the type does not match.
 yyjson_sv yyjson_sr_obj_read_str(yyjson_sr *sr, const char *key);
 uint64_t yyjson_sr_obj_read_uint(yyjson_sr *sr, const char *key);
 int64_t yyjson_sr_obj_read_sint(yyjson_sr *sr, const char *key);
@@ -1885,36 +1934,75 @@ bool yyjson_sr_obj_read_bool(yyjson_sr *sr, const char *key);
 bool yyjson_sr_obj_read_null(yyjson_sr *sr, const char *key);
 ```
 
-The `obj_find()` searches the remaining members of the object. Non-matching values are skipped. If the key is not found, it returns false without setting an error and leaves the reader at the end of the object.<br/>
-The `obj_read_xxx()` finds a required member and reads its value. A missing key or a wrong type is an error. Required members must be read in document order.
+Both `obj_find()` and `obj_read_xxx()` only search forward and skip non-matching values. Use `obj_findn()` for keys that contain null bytes or are not null-terminated. If a key is not found, `obj_find()` moves to the end of the object. Therefore, do not call `obj_find()` multiple times to check several optional fields, because one missing field will skip everything after it. Use `yyjson_sr_obj_next()` in that case.
 
-To find members in any order, call `obj_begin_rewind()` and pass the saved position to `obj_find_rewind()`. If the key is not found in the remaining members, the search starts again from the saved position. The input must be able to rewind, see `yyjson_sr_can_rewind()`:
-
-- Memory input, except `YYJSON_READ_INSITU`.
-- Callback input with a `seek` callback.
-- A file that is seekable. A pipe is not, but can still be read.
-
-The `obj_begin_rewind()` saves the start of the object in `start`. It reports `YYJSON_READ_ERROR_INVALID_PARAMETER` if `start` is NULL or the input cannot rewind. The saved `start` is written only on success and must be used for this object. A wrong `start` may give a parse error or a wrong match.<br/>
-A miss restores the previous position and does not set an error. Rewinding reads the input again, so prefer `obj_find()` when the order is known.
-
-Sample code:
+Sample code 1 (known key order):
 
 ```c
-// json: {"a":1,"b":[1,2],"c":"x"}
-uint64_t start;
-if (yyjson_sr_obj_begin_rewind(&sr, &start)) {
-    if (yyjson_sr_obj_find_rewind(&sr, "c", start)) {
-        yyjson_sv str = yyjson_sr_read_str(&sr);
-        if (str.ptr) printf("c: %s\n", str.ptr); // c: x
-    }
-    if (yyjson_sr_obj_find_rewind(&sr, "a", start)) { // "a" is behind, rewind
-        printf("a: %d\n", (int)yyjson_sr_read_sint(&sr)); // a: 1
-    }
-    yyjson_sr_obj_end(&sr);
-}
+yyjson_sr_obj_begin(&sr);
+yyjson_sv title = yyjson_sr_obj_read_str(&sr, "title");
+if (title.ptr) printf("title: %s\n", title.ptr);
+int64_t year = yyjson_sr_obj_read_sint(&sr, "year");
+double rating = yyjson_sr_obj_read_real(&sr, "rating");
+yyjson_sr_obj_end(&sr);
 ```
 
-### Reader options
+Sample code 2 (stream a large array and parse each object with DOM):
+
+```c
+char pool[8192];
+yyjson_sr_arr_begin(&sr);
+while (yyjson_sr_arr_next(&sr)) {
+    // Read one object as raw JSON and parse it using a stack pool.
+    yyjson_sv raw = yyjson_sr_read_raw(&sr);
+    yyjson_alc alc;
+    yyjson_alc_pool_init(&alc, pool, sizeof(pool));
+    yyjson_doc *doc = yyjson_read_opts((char *)raw.ptr, raw.len, 0, &alc, NULL);
+    if (doc) {
+        yyjson_val *root = yyjson_doc_get_root(doc);
+        const char *title = yyjson_get_str(yyjson_obj_get(root, "title"));
+        if (title) printf("title: %s\n", title);
+        yyjson_doc_free(doc);
+    }
+}
+yyjson_sr_arr_end(&sr);
+```
+
+### Read NDJSON and finish
+
+```c
+bool yyjson_sr_doc_next(yyjson_sr *sr);
+bool yyjson_sr_finish(yyjson_sr *sr);
+```
+
+| Use case | `doc_next()` | `finish()` | Notes |
+|----------|--------------|------------|-------|
+| Single document | Not needed | Call at the end | Empty input is an error. Skips an unread root and checks that only whitespace remains. |
+| NDJSON or multiple documents | Call in a `while` loop | Call after the loop | Empty input succeeds. Separate numbers with whitespace. |
+| Stop reading early | Optional | Not needed | Just call `yyjson_sr_free()`. |
+
+You can read the first document directly or call `doc_next()` to get it. If you call `doc_next()` again without reading the current document, the reader skips it. All containers must be closed before calling `doc_next()` or `finish()`.
+
+Note: Skipped values are not fully validated, see `Streaming limitations`.
+
+Sample code (NDJSON):
+
+```c
+const char *ndjson = "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n";
+yyjson_sr sr;
+yyjson_sr_init_mem(&sr, (char *)ndjson, strlen(ndjson), NULL, NULL);
+while (yyjson_sr_doc_next(&sr)) {
+    yyjson_sr_obj_begin(&sr);
+    printf("a: %d\n", (int)yyjson_sr_obj_read_sint(&sr, "a"));
+    yyjson_sr_obj_end(&sr);
+}
+if (!yyjson_sr_finish(&sr)) {
+    // handle read error
+}
+yyjson_sr_free(&sr);
+```
+
+### Streaming reader options
 
 ```c
 typedef struct yyjson_sr_opts {
@@ -1925,23 +2013,14 @@ typedef struct yyjson_sr_opts {
 } yyjson_sr_opts;
 ```
 
-Pass the options to init, or NULL to use the defaults. The options are copied at init and can be changed or freed after that.
+Pass NULL to use the default options. The options are copied at initialization.
 
-The `flg` is reader flags, combined with `|`, or 0 for no flags. Flags for non-standard JSON are ignored.
+- `flg`: Reader flags combined with `|`, or 0 for no flags. Supported flags are `YYJSON_READ_INSITU` for `init_mem()`, `YYJSON_READ_NUMBER_AS_RAW`, `YYJSON_READ_BIGNUM_AS_RAW`, and `YYJSON_READ_ALLOW_INVALID_UNICODE`. Other flags are ignored. Use `yyjson_sr_doc_next()` instead of `YYJSON_READ_STOP_WHEN_DONE`.
+- `max_depth`: Max nesting depth, 0 means no limit. If `YYJSON_READER_DEPTH_LIMIT` is set, the smaller limit is used. Skipped containers are not counted.
+- `max_val_len`: Max length of a single value in bytes, 0 means no limit. Strings and keys are counted after unescaping, while `yyjson_sr_read_raw()` counts the whole value in its original form. Skipped values are not counted, but keys visited during object search are checked.
+- `win_size`: Max number of bytes requested from each read callback or copied from memory at a time. 0 uses the default, which is currently 16 KiB. Ignored for in-situ memory input. A value can span multiple reads.
 
-- `YYJSON_READ_INSITU` (only for `yyjson_sr_init_mem()`): read in-situ, `src` and `YYJSON_PADDING_SIZE` bytes after it must be writable. `len` does not include the padding.
-- `YYJSON_READ_NUMBER_AS_RAW`, `YYJSON_READ_BIGNUM_AS_RAW`: read numbers as raw strings.
-- `YYJSON_READ_ALLOW_INVALID_UNICODE`: allow invalid UTF-8 in strings.
-
-A BOM is not accepted. To read several documents from one input, use `yyjson_sr_doc_next()` instead of `YYJSON_READ_STOP_WHEN_DONE`.
-
-The `max_depth` limits the nesting depth. If `YYJSON_READER_DEPTH_LIMIT` is enabled, zero or a larger value uses that limit. Otherwise, zero means no limit. Exceeding the limit reports `YYJSON_READ_ERROR_DEPTH`. Skipped containers are not counted.
-
-The `max_val_len` limits the length of a single value in bytes. Zero means no limit. Exceeding the limit reports `YYJSON_READ_ERROR_VALUE_LENGTH`. Strings and keys count decoded bytes; other values count source bytes. Searches check visited keys, but skipped values are not limited.
-
-The `win_size` is the maximum number of bytes requested from each read callback or copied from memory at a time. Zero uses the default (currently 16 KiB). In-situ input ignores this option. Values longer than the window are read in several steps.
-
-Use `max_depth` and `max_val_len` to limit the depth and value length when reading untrusted input. These limits do not apply to skipped values. See `Streaming memory` for memory allocation and pool sizing.
+Sample code:
 
 ```c
 yyjson_sr_opts opts = {0};
@@ -1955,52 +2034,29 @@ yyjson_sr_init_fp(&sr, fp, &opts, NULL);
 yyjson_sr_free(&sr);
 ```
 
-### Read NDJSON and finish
-
-```c
-bool yyjson_sr_doc_next(yyjson_sr *sr);
-bool yyjson_sr_finish(yyjson_sr *sr);
-```
-
-For a single document, read the root value and call `yyjson_sr_finish()`. It checks that all containers are closed and only whitespace remains. It does not validate values that were skipped.<br/>
-For NDJSON, or several JSON values back to back, call `yyjson_sr_doc_next()`. The first root can also be read right after init. Calling `doc_next()` before reading it makes that root available; subsequent calls move to the next root. It returns false at the end of input, or if an error occurs. There is no need to call `finish()` after the loop.
-
-Sample code:
-
-```c
-// json: {"a":1}\n{"a":2}\n{"a":3}\n
-while (yyjson_sr_doc_next(&sr)) {
-    yyjson_sr_obj_begin(&sr);
-    printf("a: %d\n", (int)yyjson_sr_obj_read_sint(&sr, "a"));
-    yyjson_sr_obj_end(&sr);
-}
-if (yyjson_sr_has_err(&sr)) { /* an error, not the end of input */ }
-```
-
-### Reader error handling
+### Streaming reader error handling
 
 ```c
 // Returns true if an error has occurred.
 bool yyjson_sr_has_err(const yyjson_sr *sr);
 
-// Get the error information, returns YYJSON_READ_SUCCESS if there is no error.
+// Get the error details, returns YYJSON_READ_SUCCESS if there is no error.
 yyjson_read_code yyjson_sr_get_err(const yyjson_sr *sr, yyjson_read_err *err);
 
-// Returns the byte offset of the reader from the start of the input.
+// Returns the byte offset from the start of the input.
 uint64_t yyjson_sr_pos(const yyjson_sr *sr);
 
-// Returns the number of open arrays and objects.
+// Returns the number of currently open arrays and objects.
 size_t yyjson_sr_depth(const yyjson_sr *sr);
 
-// Returns whether `yyjson_sr_obj_find_rewind()` can be used.
-bool yyjson_sr_can_rewind(const yyjson_sr *sr);
+// Returns YYJSON_TYPE_ARR or YYJSON_TYPE_OBJ for the innermost open container,
+// or YYJSON_TYPE_NONE outside a container or on error.
+yyjson_type yyjson_sr_ctn_type(const yyjson_sr *sr);
 ```
 
-The reader keeps the first error. Further read operations fail until the reader is initialized again. Error information can still be queried.<br/>
-Some negative answers are normal and not errors: `peek_type()` with no value, `next()` at the end of a container, a `find()` miss, and `doc_next()` at the end of input.<br/>
-A wrong value type, a missing required key, invalid input, or a wrong call (such as reading when there is no current value) is an error.
+The reader keeps the first error, and later read calls will fail until the reader is initialized again. Normal negative results such as `next()` at the end of a container, `find()` not found, `doc_next()` at EOF, or `peek_type()` with no value are not errors.
 
-The `yyjson_read_err` is the same as the DOM reader. Its `pos` is a `size_t`, use `yyjson_sr_pos()` for the exact position of a large input on 32-bit platforms.
+The reader uses the same `yyjson_read_err` as the DOM reader, see `Reader error handling` under `Reading JSON` for the full error code list. `YYJSON_READ_ERROR_VALUE_LENGTH`, `YYJSON_READ_ERROR_BUFFER_LIMIT`, and `YYJSON_READ_ERROR_STREAMING_IO` are only used by the streaming reader. `YYJSON_READ_ERROR_DEPTH` is also reported when `max_depth` is exceeded, and `yyjson_sr_obj_read_*()` reports `YYJSON_READ_ERROR_UNEXPECTED_CONTENT` when a required key is missing. On 32-bit platforms, use `yyjson_sr_pos()` for offsets larger than `SIZE_MAX`.
 
 Sample code:
 
@@ -2013,67 +2069,120 @@ if (!yyjson_sr_finish(&sr)) {
 }
 ```
 
-See `Reader error handling` for the error codes. `YYJSON_READ_ERROR_BUFFER_LIMIT`, `YYJSON_READ_ERROR_STREAMING_IO` and `YYJSON_READ_ERROR_VALUE_LENGTH` are only reported by the streaming reader. `YYJSON_READ_ERROR_DEPTH` is also reported when nesting exceeds the reader's limit.
-
 
 ## Streaming writer
 
-The writer outputs values with `write_xxx()` functions. Use `arr_begin()` / `arr_end()` and `obj_begin()` / `obj_end()` to write arrays and objects.
+The writer outputs arrays and objects with `arr_begin()` / `arr_end()` and `obj_begin()` / `obj_end()`, and writes values with `write_xxx()` or `obj_write_xxx()`. Commas, colons, and indents are written automatically.
 
-### Initialize a writer
+If initialization fails, the writer is left in an error state. Later calls will safely fail and keep the first error, so you can check `yyjson_sw_finish()` at the end instead of checking `init` right away.
 
-The `dst` and `dst_cap` are the output buffer and its length in bytes.<br/>
-The `write` is a callback to receive the output, see below.<br/>
-The `ctx` is the user context passed to the callback.<br/>
-The `fp` is a file pointer. The data will be written to the current position of the file. The file is not closed.<br/>
-The `opts` is writer options, pass NULL to use the defaults, see `Writer options`.<br/>
-The `alc` is memory allocator, pass NULL to use the default allocator, see `Streaming memory` for details.<br/>
-Returns true on success.
+### Initialize a writer to dynamic memory
+
+The `init_cap` is the initial buffer capacity in bytes, including the null-terminator. Pass 0 to use the default.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+The buffer grows as needed, except when using a pool (see `Streaming memory`).<br/>
+After `yyjson_sw_finish()` succeeds, `yyjson_sw_data()` returns the null-terminated JSON string. The string is valid until you free the writer or take ownership of the buffer with `yyjson_sw_take()`.<br/>
+The `len` is a pointer to receive the output length in bytes (excluding the null-terminator), pass NULL if you don't need it.<br/>
+Use `free()` or `alc->free()` to release the buffer returned by `yyjson_sw_take()`.
 
 ```c
-bool yyjson_sw_init_mem(yyjson_sw *sw, void *dst, size_t dst_cap,
+bool yyjson_sw_init_dyn(yyjson_sw *sw, size_t init_cap,
+                        const yyjson_sw_opts *opts, const yyjson_alc *alc);
+
+const char *yyjson_sw_data(const yyjson_sw *sw, size_t *len);
+char *yyjson_sw_take(yyjson_sw *sw, size_t *len);
+```
+
+Sample code (take ownership of the output string):
+
+```c
+yyjson_sw sw;
+yyjson_sw_init_dyn(&sw, 0, NULL, NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "status", "ok");
+yyjson_sw_obj_end(&sw);
+size_t len;
+char *json = yyjson_sw_finish(&sw) ? yyjson_sw_take(&sw, &len) : NULL;
+yyjson_sw_free(&sw);
+if (json) {
+    printf("%s\n", json);
+    free(json);
+}
+```
+
+### Initialize a writer to a fixed buffer
+
+The `buf` is the output buffer, and `cap` is its capacity in bytes.<br/>
+The `opts` is writer options, pass NULL if you don't need it.<br/>
+Returns true on success, or false if an error occurs.
+
+This function does not allocate memory. The output and the container stack share `buf`, so `cap` must be at least the output length plus 1 byte for the null-terminator. If the buffer is too small, the writer reports `YYJSON_WRITE_ERROR_BUFFER_LIMIT`.<br/>
+When `yyjson_sw_finish()` succeeds, `buf` is null-terminated. Use `yyjson_sw_len()` to get the length, excluding the null-terminator.
+
+```c
+bool yyjson_sw_init_buf(yyjson_sw *sw, void *buf, size_t cap,
                         const yyjson_sw_opts *opts);
+```
+
+Sample code:
+
+```c
+char buf[256];
+yyjson_sw sw;
+yyjson_sw_init_buf(&sw, buf, sizeof(buf), NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "status", "ok");
+yyjson_sw_obj_end(&sw);
+if (yyjson_sw_finish(&sw)) {
+    printf("%s\n", buf);
+}
+```
+
+### Initialize a writer to file pointer
+
+The `fp` is the output file pointer. Data is written from the current position of the file, and the file is not closed. Check `fflush()` or `fclose()` after `yyjson_sw_finish()` to catch stdio write errors.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+bool yyjson_sw_init_fp(yyjson_sw *sw, FILE *fp,
+                       const yyjson_sw_opts *opts, const yyjson_alc *alc);
+```
+
+Sample code:
+
+```c
+FILE *fp = fopen("/tmp/out.json", "wb");
+yyjson_sw sw;
+yyjson_sw_init_fp(&sw, fp, NULL, NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "status", "ok");
+yyjson_sw_obj_end(&sw);
+bool ok = yyjson_sw_finish(&sw);
+yyjson_sw_free(&sw);
+if (fp && fclose(fp) != 0) ok = false;
+if (!ok) {
+    // handle write error
+}
+```
+
+### Initialize a writer to callback
+
+The `write` is a callback function to receive output bytes. The writer buffers output and passes at most `win_size` bytes per call. The callback should return true if all `len` bytes were written.<br/>
+The `ctx` is a user pointer passed to the callback.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+typedef bool (*yyjson_sw_write_cb)(void *ctx, const void *src, size_t len);
 
 bool yyjson_sw_init_cb(yyjson_sw *sw, yyjson_sw_write_cb write, void *ctx,
                        const yyjson_sw_opts *opts, const yyjson_alc *alc);
-
-bool yyjson_sw_init_fp(yyjson_sw *sw, FILE *fp,
-                       const yyjson_sw_opts *opts, const yyjson_alc *alc);
-
-// Release the writer and free its memory.
-void yyjson_sw_free(yyjson_sw *sw);
-
-// Write all `len` bytes of `src`, return true on success.
-typedef bool (*yyjson_sw_write_cb)(void *ctx, const void *src, size_t len);
 ```
 
-With `yyjson_sw_init_mem()`, the JSON is written to `dst` directly, without allocating memory. The output is **not** null-terminated, use `yyjson_sw_len()` to get its length. The container stack takes one byte of `dst` for each open array or object, so `dst_cap` must be at least the output length plus the maximum nesting depth. If `dst` is full, it reports `YYJSON_WRITE_ERROR_BUFFER_LIMIT`.<br/>
-With `yyjson_sw_init_cb()` and `yyjson_sw_init_fp()`, the output can be any length. It is buffered and passed to the callback, each call with at most `win_size` bytes (see `Writer options`).
-
-When the writer is no longer used, call `yyjson_sw_free()` to free its memory. It can also be called after initialization fails or more than once. Free the writer before initializing it again. The output buffer passed to `yyjson_sw_init_mem()` is not freed.
-
-Sample code (to memory):
-
-```c
-char output[256];
-yyjson_sw sw;
-
-yyjson_sw_init_mem(&sw, output, sizeof(output), NULL);
-yyjson_sw_obj_begin(&sw);
-yyjson_sw_write_key(&sw, "title");
-yyjson_sw_write_str(&sw, "Up");
-yyjson_sw_write_key(&sw, "year");
-yyjson_sw_write_uint(&sw, 2009);
-yyjson_sw_obj_end(&sw);
-
-if (yyjson_sw_finish(&sw)) {
-    fwrite(output, 1, (size_t)yyjson_sw_len(&sw), stdout);
-    // {"title":"Up","year":2009}
-}
-yyjson_sw_free(&sw);
-```
-
-Sample code (to a callback):
+Sample code:
 
 ```c
 static bool output_write(void *ctx, const void *src, size_t len) {
@@ -2081,29 +2190,44 @@ static bool output_write(void *ctx, const void *src, size_t len) {
 }
 
 yyjson_sw sw;
-if (yyjson_sw_init_cb(&sw, output_write, stdout, NULL, NULL)) {
-    yyjson_sw_arr_begin(&sw);
-    for (size_t i = 0; i < count; i++) {
-        yyjson_sw_write_uint(&sw, values[i]);
-    }
-    yyjson_sw_arr_end(&sw);
-    if (!yyjson_sw_finish(&sw)) { /* handle write error */ }
+yyjson_sw_init_cb(&sw, output_write, stdout, NULL, NULL);
+yyjson_sw_arr_begin(&sw);
+for (size_t i = 0; i < count; i++) {
+    yyjson_sw_write_uint(&sw, values[i]);
+}
+yyjson_sw_arr_end(&sw);
+if (!yyjson_sw_finish(&sw)) {
+    // handle write error
 }
 yyjson_sw_free(&sw);
 ```
 
-### Write values
+### Free the writer
+
+Call `yyjson_sw_free()` to release the memory used by the writer. It is safe to call this after initialization fails, or to call it more than once. You should free the writer before initializing it again.<br/>
+This function does not free a buffer taken with `yyjson_sw_take()`. For `yyjson_sw_init_buf()`, this call is optional and `buf` is not freed.
 
 ```c
+void yyjson_sw_free(yyjson_sw *sw);
+```
+
+### Write values
+
+Keys and strings should be null-terminated UTF-8 strings. To pass a string with its length, use a function ending with `n`. For a key with an explicit length, use `yyjson_sw_write_keyn()` followed by a value.<br/>
+Invalid UTF-8 in a key or string reports `YYJSON_WRITE_ERROR_INVALID_STRING` unless `YYJSON_WRITE_ALLOW_INVALID_UNICODE` is set.
+
+```c
+// Containers
 bool yyjson_sw_arr_begin(yyjson_sw *sw);
 bool yyjson_sw_arr_end(yyjson_sw *sw);
 bool yyjson_sw_obj_begin(yyjson_sw *sw);
 bool yyjson_sw_obj_end(yyjson_sw *sw);
 
-// Write an object key, exactly one value must follow.
+// Write an object key. Exactly one value must follow.
 bool yyjson_sw_write_key(yyjson_sw *sw, const char *key);
 bool yyjson_sw_write_keyn(yyjson_sw *sw, const char *key, size_t len);
 
+// Write values
 bool yyjson_sw_write_str(yyjson_sw *sw, const char *str);
 bool yyjson_sw_write_strn(yyjson_sw *sw, const char *str, size_t len);
 bool yyjson_sw_write_uint(yyjson_sw *sw, uint64_t val);
@@ -2112,23 +2236,83 @@ bool yyjson_sw_write_real(yyjson_sw *sw, double val);
 bool yyjson_sw_write_bool(yyjson_sw *sw, bool val);
 bool yyjson_sw_write_null(yyjson_sw *sw);
 
-// Write a number or scalar from a `yyjson_val`, such as the result of
-// `yyjson_sr_read_num()`, `yyjson_sr_read_scalar()`, or a DOM value.
+// Write a number or scalar from a `yyjson_val` (from `sr_read_*` or DOM).
 bool yyjson_sw_write_num(yyjson_sw *sw, const yyjson_val *num);
 bool yyjson_sw_write_scalar(yyjson_sw *sw, const yyjson_val *val);
 
-// Write a raw JSON value without validation or escaping.
+// Write one complete raw JSON value as it is, without validation or escaping.
 bool yyjson_sw_write_raw(yyjson_sw *sw, const char *raw);
 bool yyjson_sw_write_rawn(yyjson_sw *sw, const char *raw, size_t len);
+
+// Write an object key and a scalar value in one call.
+bool yyjson_sw_obj_write_str(yyjson_sw *sw, const char *key, const char *str);
+// The `len` is the byte length of `str`. The `key` should be null-terminated.
+bool yyjson_sw_obj_write_strn(yyjson_sw *sw, const char *key,
+                              const char *str, size_t len);
+bool yyjson_sw_obj_write_uint(yyjson_sw *sw, const char *key, uint64_t val);
+bool yyjson_sw_obj_write_sint(yyjson_sw *sw, const char *key, int64_t val);
+bool yyjson_sw_obj_write_real(yyjson_sw *sw, const char *key, double val);
+bool yyjson_sw_obj_write_bool(yyjson_sw *sw, const char *key, bool val);
+bool yyjson_sw_obj_write_null(yyjson_sw *sw, const char *key);
 ```
 
-The commas, colons, and indents are written by the writer. Inside an object, every key must be followed by exactly one value. A call at a wrong place (such as a value without a key, a key outside an object, an `end()` that does not match, or a second root value) reports `YYJSON_WRITE_ERROR_INVALID_PARAMETER`.<br/>
-Strings must be valid UTF-8, otherwise it reports `YYJSON_WRITE_ERROR_INVALID_STRING`, unless `YYJSON_WRITE_ALLOW_INVALID_UNICODE` is used.
+Calling a function in the wrong place, such as writing a value without a key inside an object or writing a second root without `doc_end()`, reports `YYJSON_WRITE_ERROR_INVALID_PARAMETER`.<br/>
+`yyjson_sw_write_num()` accepts uint, sint, real and RAW numbers. RAW must contain one complete JSON number and is written without validation.<br/>
+`yyjson_sw_write_scalar()` accepts null, boolean, number, string and RAW values.
 
-`write_num()` accepts uint, sint, real and RAW numbers, including the result of `read_num()` with a `YYJSON_READ_XXX_AS_RAW` flag. RAW must contain one complete JSON number; it is written without validation or changes. `write_scalar()` accepts null, bool, number, string and RAW, but not an array or object.<br/>
-`write_raw()` writes the text as it is, and the text must be exactly one complete JSON value.
+Sample code (nested object and array):
 
-### Writer options
+```c
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "name", "alice");
+yyjson_sw_obj_write_bool(&sw, "active", true);
+yyjson_sw_write_key(&sw, "scores");
+yyjson_sw_arr_begin(&sw);
+yyjson_sw_write_uint(&sw, 95);
+yyjson_sw_write_uint(&sw, 88);
+yyjson_sw_arr_end(&sw);
+yyjson_sw_obj_end(&sw);
+// {"name":"alice","active":true,"scores":[95,88]}
+```
+
+### Write NDJSON, flush and finish
+
+```c
+bool yyjson_sw_flush(yyjson_sw *sw);
+bool yyjson_sw_doc_end(yyjson_sw *sw);
+bool yyjson_sw_finish(yyjson_sw *sw);
+```
+
+| Use case | `doc_end()` | `flush()` | `finish()` |
+|----------|-------------|-----------|------------|
+| Single document | Not needed | Optional | Call at the end |
+| NDJSON batch | Call after each root | Optional | Call after the last `doc_end()` |
+| Live stream, line by line | Call after each root | Call after each `doc_end()` | Call at the end |
+| Output may be empty | - | - | Initialize the writer on the first document. Calling `finish()` with no output is an error. |
+
+- For NDJSON, use compact format without pretty flags. `yyjson_sw_doc_end()` writes a newline and allows another root value to be written.
+- `yyjson_sw_flush()` sends buffered data to the callback. It does nothing when writing to memory. To flush a file, call `fflush(fp)` after `yyjson_sw_flush()`.
+- Once you have written at least one value, always call `yyjson_sw_finish()` so any remaining buffered bytes are flushed and write errors are checked. If `YYJSON_WRITE_NEWLINE_AT_END` is set, `finish()` adds a newline only if `doc_end()` has not already written one. No more writes are allowed after `finish()`.
+
+Sample code (NDJSON):
+
+```c
+yyjson_sw sw;
+yyjson_sw_init_fp(&sw, stdout, NULL, NULL);
+for (size_t i = 1; i <= 3; i++) {
+    yyjson_sw_obj_begin(&sw);
+    yyjson_sw_obj_write_uint(&sw, "a", i);
+    yyjson_sw_obj_end(&sw);
+    yyjson_sw_doc_end(&sw);
+}
+if (!yyjson_sw_finish(&sw)) {
+    // handle write error
+}
+yyjson_sw_free(&sw);
+// {"a":1}\n{"a":2}\n{"a":3}\n
+```
+
+### Streaming writer options
 
 ```c
 typedef struct yyjson_sw_opts {
@@ -2138,112 +2322,88 @@ typedef struct yyjson_sw_opts {
 } yyjson_sw_opts;
 ```
 
-Pass the options to init, or NULL to use the defaults. The options are copied at init and can be changed or freed after that.
+Pass NULL to use the default options. The options are copied at initialization.
 
-The `flg` is writer flags, combined with `|`, or 0 for no flags. Flags for non-standard JSON are ignored. NaN and Infinity cause an error unless `YYJSON_WRITE_INF_AND_NAN_AS_NULL` is set, in which case they are written as `null`.
+- `flg`: Writer flags combined with `|`, or 0 for no flags. `YYJSON_WRITE_ALLOW_INF_AND_NAN` and `YYJSON_WRITE_TRAILING_COMMAS` are ignored. NaN and Infinity report an error unless `YYJSON_WRITE_INF_AND_NAN_AS_NULL` is set.
+- `max_depth`: Max nesting depth, 0 means no limit. If `YYJSON_WRITER_DEPTH_LIMIT` is set, the smaller limit is used.
+- `win_size`: Max number of bytes passed to each write callback. 0 uses the default, which is currently 16 KiB. Ignored by `yyjson_sw_init_dyn()` and `yyjson_sw_init_buf()`. A value can span multiple callbacks.
 
-The `max_depth` limits the nesting depth. If `YYJSON_WRITER_DEPTH_LIMIT` is enabled, zero or a larger value uses that limit. Otherwise, zero means no limit. Exceeding the limit reports `YYJSON_WRITE_ERROR_DEPTH`.
-
-The `win_size` is the maximum number of bytes passed to each write callback. Zero uses the default (currently 16 KiB); other values must be at least 5. This option is ignored when writing to memory. See `Streaming memory` for memory allocation and pool sizing.
-
-### Flush, finish and NDJSON
+### Streaming writer error handling
 
 ```c
-bool yyjson_sw_flush(yyjson_sw *sw);
-bool yyjson_sw_finish(yyjson_sw *sw);
-bool yyjson_sw_doc_next(yyjson_sw *sw);
-```
-
-`flush()` passes buffered output to the callback. It does nothing when writing to memory.<br/>
-Call `finish()` after the last root value to complete the output. All containers must be closed. It appends a newline if `YYJSON_WRITE_NEWLINE_AT_END` is used, and flushes the buffered bytes. No more values can be written after that.<br/>
-`doc_next()` writes a newline between two documents, for NDJSON. The current root must be complete, and another root must be written before calling `finish()`.
-
-Sample code:
-
-```c
-for (size_t i = 0; i < count; i++) {
-    if (i > 0) yyjson_sw_doc_next(&sw);
-    write_one_line(&sw, &records[i]); // write one complete root value
-}
-if (!yyjson_sw_finish(&sw)) { /* handle write error */ }
-```
-
-### Writer error handling
-
-```c
+// Returns true if an error has occurred.
 bool yyjson_sw_has_err(const yyjson_sw *sw);
+
+// Get the error details, returns YYJSON_WRITE_SUCCESS if there is no error.
 yyjson_write_code yyjson_sw_get_err(const yyjson_sw *sw, yyjson_write_err *err);
 
-// Returns the total number of bytes written, including buffered output.
+// Returns the total number of bytes written, including buffered data
+// and excluding the null-terminator.
 uint64_t yyjson_sw_len(const yyjson_sw *sw);
 
-// Returns the number of open arrays and objects.
+// Returns the number of currently open arrays and objects.
 size_t yyjson_sw_depth(const yyjson_sw *sw);
+
+// Returns YYJSON_TYPE_ARR or YYJSON_TYPE_OBJ for the innermost open container,
+// or YYJSON_TYPE_NONE outside a container or on error.
+yyjson_type yyjson_sw_ctn_type(const yyjson_sw *sw);
 ```
 
-The writer keeps the first error. Further write operations fail until the writer is initialized again. Error information can still be queried.
-
-The complete list is under `Write JSON with options`. `YYJSON_WRITE_ERROR_BUFFER_LIMIT` and `YYJSON_WRITE_ERROR_STREAMING_IO` are only reported by the streaming writer. `YYJSON_WRITE_ERROR_DEPTH` is also reported when nesting exceeds the writer's limit.
+The writer keeps the first error, and later write calls will fail until the writer is initialized again. Error codes share `yyjson_write_err`, see `Write JSON with options` under `Writing JSON` for the full list. `YYJSON_WRITE_ERROR_BUFFER_LIMIT` and `YYJSON_WRITE_ERROR_STREAMING_IO` are only used by the streaming writer. `YYJSON_WRITE_ERROR_DEPTH` is also reported when `max_depth` is exceeded.
 
 
 ## Streaming memory
 
-By default, the reader and writer allocate memory and grow the buffer when needed. The reader needs space for the values it reads and the nesting depth. The writer needs space for the output window and nesting depth. When writing to memory, the writer uses the supplied buffer and does not allocate memory.
+By default, the reader and writer grow the internal buffer as needed. `win_size` only limits the number of bytes passed to each callback or copied from memory at a time. With `yyjson_sw_init_buf()`, no memory is allocated.
 
-To use pre-allocated memory, create a pool allocator with `yyjson_alc_pool_init()` and pass it to the reader or writer. Use `YYJSON_SR_POOL_SIZE()` or `YYJSON_SW_POOL_SIZE()` to calculate the pool size. Use a fresh pool for each active reader or writer. No further allocation is needed during reading or writing.
+If you want to use fixed memory, create a fresh pool allocator with `yyjson_alc_pool_init()` and pass it to each reader or writer. It will use the pool without growing:
 
 ```c
 // Calculate the pool size for a reader.
 size_t reader_pool_size = YYJSON_SR_POOL_SIZE(val_len, depth);
 
-// Calculate the pool size for a writer.
+// Calculate the pool size for a writer with a callback or file.
 size_t writer_pool_size = YYJSON_SW_POOL_SIZE(win_size, depth);
 ```
 
-For a reader, pass the maximum expected value length in bytes and nesting depth. The pool is sufficient if neither is exceeded. Otherwise, the pool may be too small.
+- For a reader, pass the max length of a value or key to read and the max nesting depth. Strings and keys use decoded length, while numbers and raw values use raw text length. When searching for `"id"`, the reader can skip values of any size, but each key it checks must fit in the pool. For in-situ memory input, only the stack needs space, so you can use `YYJSON_SR_POOL_SIZE(0, depth)`.
+- For a writer with a callback or file, pass the output window size and the max nesting depth. Longer values are written in chunks. With `yyjson_sw_init_dyn()`, the writer uses the largest free block in the pool and ignores `init_cap`, so the full output and container stack must fit in it.
+- These macros only calculate the pool size, and the sum must fit in `size_t`. Use `max_depth` and `max_val_len` to set limits. Setting a larger `win_size` or `max_val_len` does not enlarge a fixed pool.
 
-For a writer, pass the output window size in bytes and maximum expected nesting depth. The pool is sufficient for this window and depth. Longer values are written in chunks. If the depth is exceeded, the pool may be too small.
-
-These macros calculate memory sizes; they do not set limits on the JSON being processed. Use `max_depth` and `max_val_len` to reject values that exceed the reader limits, except for skipped values. Both macros add a fixed amount of extra space. The caller must ensure that the sum fits in `size_t`.
-
-The I/O window may be smaller than `opts.win_size` when using a pool, resulting in smaller reads or writes. The reader still needs enough space for the values it reads and the nesting depth.
-
-With `YYJSON_READ_INSITU`, the reader uses `src` as its window, so the pool only holds the container stack: `YYJSON_SR_POOL_SIZE(0, depth)`.
-
-Sample code (reader):
+Sample code (reader with fixed pool):
 
 ```c
-enum { depth = 8 };
-static char buf[YYJSON_SR_POOL_SIZE(1024, depth)];
+enum { max_val_len = 1024, max_depth = 8 };
+char buf[YYJSON_SR_POOL_SIZE(max_val_len, max_depth)];
 
 yyjson_alc alc;
 yyjson_alc_pool_init(&alc, buf, sizeof(buf));
 
 yyjson_sr_opts opts = {0};
-opts.max_depth = depth;
-opts.max_val_len = 1024;
+opts.max_val_len = max_val_len;
+opts.max_depth = max_depth;
 
 yyjson_sr sr;
-yyjson_sr_init_cb(&sr, input_read, NULL, &input_ctx, &opts, &alc);
+yyjson_sr_init_cb(&sr, input_read, stdin, &opts, &alc);
 ...
 yyjson_sr_free(&sr);
 ```
 
-Sample code (writer):
+Sample code (writer with fixed pool):
 
 ```c
-enum { depth = 8, win = 4096 };
-static char buf[YYJSON_SW_POOL_SIZE(win, depth)];
+enum { win_size = 4096, max_depth = 8 };
+char buf[YYJSON_SW_POOL_SIZE(win_size, max_depth)];
 
 yyjson_alc alc;
 yyjson_alc_pool_init(&alc, buf, sizeof(buf));
 
 yyjson_sw_opts opts = {0};
-opts.max_depth = depth;
-opts.win_size = win;
+opts.win_size = win_size;
+opts.max_depth = max_depth;
 
 yyjson_sw sw;
-yyjson_sw_init_cb(&sw, output_write, &output_ctx, &opts, &alc);
+yyjson_sw_init_cb(&sw, output_write, stdout, &opts, &alc);
 ...
 yyjson_sw_free(&sw);
 ```
@@ -2251,7 +2411,7 @@ yyjson_sw_free(&sw);
 
 ## Transform a stream
 
-A reader and a writer can be used together to filter or reshape JSON without building a DOM. The `yyjson_val` returned by `yyjson_sr_read_scalar()` can be passed to `yyjson_sw_write_scalar()`. This example copies selected object members whose values are scalars:
+You can use a reader and a writer together to filter or convert JSON without building a DOM. A `yyjson_val` returned by `yyjson_sr_read_scalar()` can be passed directly to `yyjson_sw_write_scalar()`. The example below copies selected scalar members from an object:
 
 ```c
 yyjson_sr sr;
@@ -2259,16 +2419,13 @@ yyjson_sw sw;
 yyjson_sv key;
 yyjson_val val;
 
-yyjson_sr_init_cb(&sr, input_read, NULL, &input_ctx, NULL, NULL);
-yyjson_sw_init_cb(&sw, output_write, &output_ctx, NULL, NULL);
+yyjson_sr_init_cb(&sr, input_read, stdin, NULL, NULL);
+yyjson_sw_init_cb(&sw, output_write, stdout, NULL, NULL);
 
 yyjson_sr_obj_begin(&sr);
 yyjson_sw_obj_begin(&sw);
 while (yyjson_sr_obj_next(&sr, &key)) {
-    if (!key_is_wanted(key)) {
-        yyjson_sr_skip_val(&sr);
-        continue;
-    }
+    if (!key_is_wanted(key)) continue; // unread value is skipped automatically
     yyjson_sw_write_keyn(&sw, key.ptr, key.len);
     val = yyjson_sr_read_scalar(&sr);
     yyjson_sw_write_scalar(&sw, &val);
@@ -2276,24 +2433,27 @@ while (yyjson_sr_obj_next(&sr, &key)) {
 yyjson_sr_obj_end(&sr);
 yyjson_sw_obj_end(&sw);
 
-if (!yyjson_sr_finish(&sr)) { /* handle read error */ }
-if (!yyjson_sw_finish(&sw)) { /* handle write error */ }
+if (!yyjson_sr_finish(&sr)) {
+    // handle read error
+}
+if (!yyjson_sw_finish(&sw)) {
+    // handle write error
+}
 yyjson_sr_free(&sr);
 yyjson_sw_free(&sw);
 ```
 
-See `test/test_json_sax.c` for a complete example that reads a value of any shape and calls SAX-style callbacks.
+See `test/test_json_sax.c` for a full recursive example that handles nested JSON up to its depth limit.
 
 
 ## Streaming limitations
 
-The following restrictions apply to the streaming API:
+- Skipped values are not fully validated. Even mismatched brackets inside a skipped value may not be detected by `yyjson_sr_finish()`. To validate the whole document, read every key and value without using `yyjson_sr_read_raw()`, loop until `next()` returns false in each container, and check `finish()`. You can also use `yyjson_read()`.
+- `yyjson_sr_read_raw()` returns a view of the JSON text without validating it. The writer copies raw JSON and RAW values without validation or escaping.
+- The reader works in one pass and cannot go back.
+- If a file write or write callback fails, bytes that were already written cannot be rolled back.
+- A reader or writer is not thread-safe. Do not call back into it from its own callback, and do not use it after `free()` until it is initialized again.
 
-- A skipped value is not fully validated. `yyjson_sr_skip_val()`, `arr_end()` and `obj_end()` (for unread values), and `obj_find()` (for the values it passes) only track the string boundaries and the brackets. A malformed number, an invalid escape, invalid UTF-8, or a truncated literal inside is not detected. Object searches check the keys they pass as strings. So when `yyjson_sr_finish()` succeeds, it means only that the values you read are valid. Use `yyjson_read()` if you need to validate the whole input.
-- `yyjson_sr_read_raw()` returns the text as it is, without validation. On the write side, `yyjson_sw_write_raw()` and a RAW `yyjson_val` are copied as they are, without validation or encoding.
-- If a callback or a file write fails, the bytes already written cannot be taken back.
-- A document is read in one pass. Except `yyjson_sr_obj_find_rewind()`, there is no way to go back.
-- A reader or writer is not thread-safe. Its callbacks must not call back into it, and it must not be used after `yyjson_sr_free()` or `yyjson_sw_free()` until the next init.
 
 
 ---------------

@@ -66,7 +66,7 @@ Supported CMake options (default OFF):
 
 - `-DYYJSON_DISABLE_READER=ON` Disable JSON reader if you don't need it.
 - `-DYYJSON_DISABLE_WRITER=ON` Disable JSON writer if you don't need it.
-- `-DYYJSON_DISABLE_STREAMING=ON` Disable streaming APIs.
+- `-DYYJSON_DISABLE_STREAMING=ON` Disable streaming reader and writer if you don't need them.
 - `-DYYJSON_DISABLE_INCR_READER=ON` Disable incremental reader if you don't need it.
 - `-DYYJSON_DISABLE_FILE=ON` Disable file/fp read and write APIs.
 - `-DYYJSON_DISABLE_UTILS=ON` Disable JSON Pointer, JSON Patch and JSON Merge Patch.
@@ -332,14 +332,14 @@ Intended for freestanding targets such as WebAssembly without a libc sysroot.
 ## YYJSON_READER_DEPTH_LIMIT
 Define as a positive integer to set the maximum allowed nesting depth for JSON arrays and objects in DOM and streaming readers.
 
-When the parser encounters a container whose depth exceeds this value, it stops and returns `YYJSON_READ_ERROR_DEPTH`.
+Exceeding this limit returns `YYJSON_READ_ERROR_DEPTH`. The streaming reader does not check the depth of values it skips or reads as raw JSON.
 
 The default value is `0`, which means no limit. The parser does not use stack recursion, so nesting depth is only bounded by available memory.
 
 ## YYJSON_WRITER_DEPTH_LIMIT
 Define as a positive integer to set the maximum allowed nesting depth for JSON arrays and objects in DOM and streaming writers.
 
-When a document exceeds this depth, writing stops and returns `YYJSON_WRITE_ERROR_DEPTH`.
+Exceeding this limit returns `YYJSON_WRITE_ERROR_DEPTH`. The writer does not check the depth of raw JSON.
 
 The default value is `0`, which means no limit. Writers do not use stack recursion, so nesting depth is only bounded by available memory.
 

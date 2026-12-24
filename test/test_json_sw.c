@@ -11,7 +11,7 @@
  * MARK: - Helper
  *============================================================================*/
 
-// Growable byte sink, also the context of the write callback.
+// Growable byte buffer, also used as the write callback context.
 typedef struct {
     char *dat;
     usize len;
@@ -42,7 +42,7 @@ static void sink_free(sink_t *s) {
     memset(s, 0, sizeof(*s));
 }
 
-static bool sink_write(void *ctx, const void *src, size_t len) {
+static bool sink_write(void *ctx, const void *src, usize len) {
     sink_t *s = (sink_t *)ctx;
     s->calls++;
     if (len > s->max_chunk) s->max_chunk = len;
@@ -50,13 +50,12 @@ static bool sink_write(void *ctx, const void *src, size_t len) {
     return true;
 }
 
-// Write callback that fails after `left` successful calls, or always without
-// a context.
+// Write callback that fails after `left` calls, or always if `ctx` is NULL.
 typedef struct {
     usize left;
 } fail_t;
 
-static bool fail_write(void *ctx, const void *src, size_t len) {
+static bool fail_write(void *ctx, const void *src, usize len) {
     fail_t *f = (fail_t *)ctx;
     (void)src;
     (void)len;
@@ -65,8 +64,8 @@ static bool fail_write(void *ctx, const void *src, size_t len) {
     return true;
 }
 
-// Allocator that counts calls, and fails after `left` calls or when a
-// request is larger than `budget`. It may wrap another allocator.
+// Allocator that counts calls and fails after `left` calls or when a request
+// exceeds `budget`. May wrap another allocator.
 typedef struct {
     yyjson_alc *inner; // NULL for libc
     usize left;
@@ -109,7 +108,7 @@ static void test_alc_init(yyjson_alc *alc, test_alc *ctx, yyjson_alc *inner,
     alc->ctx = ctx;
 }
 
-// A pool for an allocator, `off` bytes after an aligned address.
+// Pool buffer placed `off` bytes past an aligned base address.
 typedef struct {
     char *mem;
     yyjson_alc alc;
@@ -131,21 +130,25 @@ static void pool_free(pool_t *p) {
 #   define SW_DEPTH_OK(n) 1
 #endif
 
-// Where the output goes.
+// Output modes for the streaming writer.
 typedef enum {
-    DST_MEM,  // memory
+    DST_BUF,  // fixed buffer
+    DST_DYN,  // dynamic memory buffer
     DST_CB,   // callback
-    DST_POOL, // callback, with a pool
+    DST_POOL, // callback with a fixed pool
 } dst_kind;
 
 typedef struct {
     dst_kind kind;
-    usize win; // callback window, 0 for the default
+    usize win; // callback window size or dyn init_cap, 0 for default
 } dst_mode;
 
-// Every way to take the same output, the results must be the same.
+// All output modes must produce the same result.
 static const dst_mode dst_modes[] = {
-    { DST_MEM, 0 },
+    { DST_BUF, 0 },
+    { DST_DYN, 0 },
+    { DST_DYN, 1 },
+    { DST_DYN, 7 },
     { DST_CB, 0 },
     { DST_CB, 5 },
     { DST_CB, 6 },
@@ -159,7 +162,7 @@ static const dst_mode dst_modes[] = {
     for (const dst_mode *m = dst_modes; \
          m < dst_modes + yy_nelems(dst_modes); m++)
 
-// A writer with its output.
+// Writer with its output buffer or callback sink.
 typedef struct {
     yyjson_sw sw;
     sink_t out;
@@ -169,19 +172,24 @@ typedef struct {
     dst_mode mode;
 } wr_t;
 
-// Opens a writer. `cap` is the size of the memory buffer, and `depth` is the
-// depth that a pool must have. The memory is exactly `cap` bytes long.
+// Opens a writer. `cap` is the exact fixed buffer size; `depth` is the depth
+// reserved when initializing a fixed pool.
 static void wr_open(wr_t *w, dst_mode m, const yyjson_sw_opts *opts, usize cap,
                     usize depth) {
     yyjson_sw_opts opt = {0};
     if (opts) opt = *opts;
-    if (m.win) opt.win_size = m.win;
+    if (m.kind != DST_DYN && m.win) opt.win_size = m.win;
     memset(w, 0, sizeof(*w));
     w->mode = m;
-    if (m.kind == DST_MEM) {
+    if (m.kind == DST_BUF) {
         w->mem = (char *)malloc(cap);
         yy_assert(w->mem != NULL);
-        yy_assert(yyjson_sw_init_mem(&w->sw, w->mem, cap, &opt));
+        memset(w->mem, 0xCC, cap);
+        yy_assert(yyjson_sw_init_buf(&w->sw, w->mem, cap, &opt));
+        return;
+    }
+    if (m.kind == DST_DYN) {
+        yy_assert(yyjson_sw_init_dyn(&w->sw, m.win, &opt, NULL));
         return;
     }
     if (m.kind == DST_POOL) {
@@ -200,25 +208,32 @@ static void wr_close(wr_t *w) {
     if (w->pool.mem) pool_free(&w->pool);
 }
 
-// Returns the output, it is complete after a finish.
+// Returns the finished output buffer and length.
 static const char *wr_text(wr_t *w, usize *len) {
-    if (w->mode.kind == DST_MEM) {
-        *len = (usize)yyjson_sw_len(&w->sw);
-        return w->mem;
+    if (w->mode.kind == DST_BUF || w->mode.kind == DST_DYN) {
+        usize dlen = (usize)-1;
+        const char *dat = yyjson_sw_data(&w->sw, &dlen);
+        yy_assert(dat != NULL && dlen == yyjson_sw_len(&w->sw));
+        if (w->mode.kind == DST_BUF) yy_assert(dat == w->mem);
+        *len = dlen;
+        return dat;
     }
+    yy_assert(yyjson_sw_data(&w->sw, NULL) == NULL);
     yy_assert(w->out.len == yyjson_sw_len(&w->sw));
     *len = w->out.len;
     return w->out.dat ? w->out.dat : "";
 }
 
-// Expects the finished output, and that no chunk was longer than the window.
+// Checks the finished output and verifies callback chunks stay within window.
 static void wr_expect(wr_t *w, const char *expect) {
     usize len = strlen(expect), got_len;
     const char *got = wr_text(w, &got_len);
     yy_assertf(got_len == len && !memcmp(got, expect, len),
                "mode %d/%zu: got [%.*s], expect [%s]", (int)w->mode.kind,
                w->mode.win, (int)got_len, got, expect);
-    if (w->mode.kind == DST_CB) {
+    if (w->mode.kind == DST_BUF || w->mode.kind == DST_DYN) {
+        yy_assert(got[got_len] == '\0');
+    } else if (w->mode.kind == DST_CB) {
         yy_assert(w->out.max_chunk <= (w->mode.win ? w->mode.win : 16384));
     } else if (w->mode.kind == DST_POOL) {
         yy_assert(w->out.max_chunk <=
@@ -226,27 +241,10 @@ static void wr_expect(wr_t *w, const char *expect) {
     }
 }
 
-// A document, written by calls on the writer. Returns false on an error.
-typedef bool (*sw_script)(yyjson_sw *sw);
-
-// Writes the script in every kind of output, and expects the same text.
-static void wr_check(sw_script fn, yyjson_write_flag flg, usize depth,
-                     const char *expect) {
-    each_dst(m) {
-        wr_t w;
-        wr_open(&w, *m, &(yyjson_sw_opts){ flg, 0, 0 }, strlen(expect) + depth + 8,
-                  depth);
-        yy_assert(fn(&w.sw));
-        yy_assert(yyjson_sw_finish(&w.sw));
-        yy_assert(!yyjson_sw_has_err(&w.sw));
-        wr_expect(&w, expect);
-        wr_close(&w);
-    }
-}
-
 static void expect_sw_err(yyjson_sw *sw, yyjson_write_code code) {
     yyjson_write_err err;
     yy_assert(yyjson_sw_has_err(sw));
+    yy_assert(yyjson_sw_ctn_type(sw) == YYJSON_TYPE_NONE);
     yy_assertf(yyjson_sw_get_err(sw, &err) == code, "error %d (%s), expect %d",
                (int)err.code, err.msg ? err.msg : "?", (int)code);
     yy_assert(err.code == code && err.msg != NULL);
@@ -259,7 +257,51 @@ static void expect_sw_ok(yyjson_sw *sw) {
     yy_assert(err.code == YYJSON_WRITE_SUCCESS && err.msg == NULL);
 }
 
-// The scripts.
+// Checks that `w` failed with `code`, then closes it.
+static void wr_bad(wr_t *w, yyjson_write_code code) {
+    expect_sw_err(&w->sw, code);
+    wr_close(w);
+}
+
+// Checks that `call` fails after `pre` succeeds in every output mode.
+// A `code` of 0 accepts any error code. `sw` is the writer handle.
+#define expect_fail(code, pre, call) do { \
+    each_dst(m_) { \
+        wr_t w_; \
+        yyjson_sw *sw = &w_.sw; \
+        wr_open(&w_, *m_, NULL, 64, 2); \
+        yy_assert(pre); \
+        yy_assert(!(call)); \
+        if (code) expect_sw_err(sw, code); \
+        else yy_assert(yyjson_sw_has_err(sw)); \
+        wr_close(&w_); \
+    } \
+} while (0)
+
+// Writer script that emits one JSON document. Returns false on error.
+typedef bool (*sw_script)(yyjson_sw *sw);
+
+// Runs `fn` in every output mode and checks that the output matches `expect`.
+static void wr_check(sw_script fn, yyjson_write_flag flg, usize depth,
+                     const char *expect) {
+    each_dst(m) {
+        wr_t w;
+        wr_open(&w, *m, &(yyjson_sw_opts){ flg, 0, 0 },
+                strlen(expect) + depth + 8, depth);
+        if (SW_DEPTH_OK(depth)) {
+            yy_assert(fn(&w.sw));
+            yy_assert(yyjson_sw_finish(&w.sw));
+            yy_assert(!yyjson_sw_has_err(&w.sw));
+            wr_expect(&w, expect);
+        } else {
+            yy_assert(!fn(&w.sw));
+            expect_sw_err(&w.sw, YYJSON_WRITE_ERROR_DEPTH);
+        }
+        wr_close(&w);
+    }
+}
+
+// Document scripts.
 
 static bool sw_basic(yyjson_sw *sw) {
     return yyjson_sw_obj_begin(sw) &&
@@ -284,7 +326,7 @@ static bool sw_basic(yyjson_sw *sw) {
 }
 
 static bool sw_nums(yyjson_sw *sw) {
-    // the last ones need the shortest text, the slow conversion has more
+    // exact binary fractions produce the same text in fast and slow FP paths
     static const f64 reals[] = { 0.0, -0.0, 0.5, 2.0, -0.5 };
     usize i;
     if (!yyjson_sw_arr_begin(sw) ||
@@ -296,6 +338,14 @@ static bool sw_nums(yyjson_sw *sw) {
         if (!yyjson_sw_write_real(sw, reals[i])) return false;
     }
     return yyjson_sw_arr_end(sw);
+}
+
+static bool sw_fp_fmt(yyjson_sw *sw) {
+    // exact binary fractions so fixed(2) and float rounding match all FP paths
+    return yyjson_sw_arr_begin(sw) &&
+           yyjson_sw_write_real(sw, 0.1875) &&
+           yyjson_sw_write_real(sw, 1.0 + 1.0 / 33554432.0) &&
+           yyjson_sw_arr_end(sw);
 }
 
 static bool sw_strs(yyjson_sw *sw) {
@@ -405,8 +455,9 @@ static void test_sw_init(void) {
     yyjson_sw sw = {0};
     yyjson_val val = {0};
 
-    // no writer
-    yy_assert(!yyjson_sw_init_mem(NULL, buf, sizeof(buf), NULL));
+    // NULL handle
+    yy_assert(!yyjson_sw_init_dyn(NULL, 0, NULL, NULL));
+    yy_assert(!yyjson_sw_init_buf(NULL, buf, sizeof(buf), NULL));
     yy_assert(!yyjson_sw_init_cb(NULL, sink_write, NULL, NULL, NULL));
     yy_assert(yyjson_sw_has_err(NULL));
     yy_assert(yyjson_sw_get_err(NULL, NULL) ==
@@ -418,7 +469,16 @@ static void test_sw_init(void) {
         yy_assert(err.code == YYJSON_WRITE_ERROR_INVALID_PARAMETER);
         yy_assert(err.msg != NULL);
     }
+    yy_assert(yyjson_sw_ctn_type(NULL) == YYJSON_TYPE_NONE);
     yy_assert(yyjson_sw_len(NULL) == 0 && yyjson_sw_depth(NULL) == 0);
+    {
+        usize len = 99;
+        yy_assert(yyjson_sw_data(NULL, &len) == NULL && len == 0);
+        len = 99;
+        yy_assert(yyjson_sw_take(NULL, &len) == NULL && len == 0);
+        yy_assert(yyjson_sw_data(NULL, NULL) == NULL);
+        yy_assert(yyjson_sw_take(NULL, NULL) == NULL);
+    }
     yy_assert(!yyjson_sw_arr_begin(NULL) && !yyjson_sw_arr_end(NULL));
     yy_assert(!yyjson_sw_obj_begin(NULL) && !yyjson_sw_obj_end(NULL));
     yy_assert(!yyjson_sw_write_key(NULL, "a"));
@@ -435,19 +495,21 @@ static void test_sw_init(void) {
     yy_assert(!yyjson_sw_write_raw(NULL, "1"));
     yy_assert(!yyjson_sw_write_rawn(NULL, "1", 1));
     yy_assert(!yyjson_sw_flush(NULL) && !yyjson_sw_finish(NULL));
-    yy_assert(!yyjson_sw_doc_next(NULL));
+    yy_assert(!yyjson_sw_doc_end(NULL));
     yyjson_sw_free(NULL);
 
-    // no output
-    yy_assert(!yyjson_sw_init_mem(&sw, NULL, 8, NULL));
+    // invalid output arguments
+    yy_assert(!yyjson_sw_init_dyn(&sw, SIZE_MAX, NULL, NULL));
     expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
-    yy_assert(!yyjson_sw_init_mem(&sw, buf, 0, NULL));
+    yy_assert(!yyjson_sw_init_buf(&sw, NULL, 8, NULL));
+    expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
+    yy_assert(!yyjson_sw_init_buf(&sw, buf, 0, NULL));
     expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
     yy_assert(!yyjson_sw_init_cb(&sw, NULL, NULL, NULL, NULL));
     expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
     yyjson_sw_free(&sw);
 
-    // a context is optional
+    // callback context is optional
     yy_assert(yyjson_sw_init_cb(&sw, fail_write, NULL, NULL, NULL));
     expect_sw_ok(&sw);
     yy_assert(yyjson_sw_write_null(&sw));
@@ -456,13 +518,12 @@ static void test_sw_init(void) {
     yyjson_sw_free(&sw);
 }
 
-// A writer is reset when it is initialized again, with whatever it was doing
-// and wherever it was writing.
+// Reusing a writer after free resets all state across output modes.
 static void test_sw_reuse(void) {
-    static const char expect[] = "{\"v\":[1]}\nnull";
+    static const char expect[] = "{\"v\":1}\nnull";
     usize from, to, state, round;
-    for (from = 0; from < 3; from++) {
-        for (to = 0; to < 3; to++) {
+    for (from = 0; from < 4; from++) {
+        for (to = 0; to < 4; to++) {
             for (state = 0; state < 3; state++) {
                 yyjson_sw sw = {0};
                 char buf[128];
@@ -473,14 +534,16 @@ static void test_sw_reuse(void) {
                     yyjson_sw_opts opts = { round ? 0 : YYJSON_WRITE_PRETTY,
                                             round ? 0 : 1, 128 };
                     if (mode == 0) {
-                        yy_assert(yyjson_sw_init_mem(&sw, buf, sizeof(buf), &opts));
+                        yy_assert(yyjson_sw_init_buf(&sw, buf, sizeof(buf), &opts));
+                    } else if (mode == 1) {
+                        yy_assert(yyjson_sw_init_dyn(&sw, 0, &opts, NULL));
                     } else {
-                        if (mode == 2) {
+                        if (mode == 3) {
                             pool_init(&pool[round],
                                       YYJSON_SW_POOL_SIZE(128, 8), 0);
                         }
                         yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out[round],
-                                  &opts, mode == 2 ? &pool[round].alc : NULL));
+                                  &opts, mode == 3 ? &pool[round].alc : NULL));
                     }
                     if (!round) {
                         yy_assert(yyjson_sw_arr_begin(&sw));
@@ -493,21 +556,29 @@ static void test_sw_reuse(void) {
                         }
                     } else {
                         usize len;
+                        const char *got;
                         yy_assert(yyjson_sw_obj_begin(&sw));
                         yy_assert(yyjson_sw_write_key(&sw, "v"));
-                        yy_assert(yyjson_sw_arr_begin(&sw));
                         yy_assert(yyjson_sw_write_uint(&sw, 1));
-                        yy_assert(yyjson_sw_arr_end(&sw));
                         yy_assert(yyjson_sw_obj_end(&sw));
-                        yy_assert(yyjson_sw_doc_next(&sw));
+                        yy_assert(yyjson_sw_doc_end(&sw));
                         yy_assert(yyjson_sw_write_null(&sw));
                         yy_assert(yyjson_sw_finish(&sw));
                         len = (usize)yyjson_sw_len(&sw);
                         yy_assert(len == sizeof(expect) - 1);
-                        yy_assert(!memcmp(mode ? out[round].dat : buf, expect, len));
+                        got = mode <= 1 ? yyjson_sw_data(&sw, NULL)
+                                        : out[round].dat;
+                        yy_assert(got != NULL && !memcmp(got, expect, len));
                         yy_assert(!yyjson_sw_write_null(&sw));
                         expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
                     }
+                    yyjson_sw_free(&sw);
+                    yy_assert(yyjson_sw_has_err(&sw));
+                    yy_assert(yyjson_sw_get_err(&sw, NULL) != YYJSON_WRITE_SUCCESS);
+                    yy_assert(yyjson_sw_data(&sw, NULL) == NULL);
+                    yy_assert(yyjson_sw_take(&sw, NULL) == NULL);
+                    yy_assert(!yyjson_sw_write_null(&sw));
+                    yy_assert(!yyjson_sw_finish(&sw));
                     yyjson_sw_free(&sw);
                 }
                 sink_free(&out[0]);
@@ -531,7 +602,162 @@ static void test_sw_values(void) {
     wr_check(sw_nest, 0, 3, "[[],{},[[]],{\"a\":{}}]");
 }
 
-// A document that is one value.
+// Object convenience helpers match `write_key` + `write_*` across all modes.
+static void test_sw_obj_write(void) {
+    const yyjson_write_flag flgs[] = {
+        0,
+        YYJSON_WRITE_PRETTY,
+        YYJSON_WRITE_PRETTY_TWO_SPACES,
+        YYJSON_WRITE_PRETTY_TABS,
+        YYJSON_WRITE_ESCAPE_SLASHES,
+        YYJSON_WRITE_ESCAPE_UNICODE,
+        YYJSON_WRITE_INF_AND_NAN_AS_NULL,
+        YYJSON_WRITE_PRETTY | YYJSON_WRITE_ESCAPE_SLASHES |
+        YYJSON_WRITE_ESCAPE_UNICODE | YYJSON_WRITE_INF_AND_NAN_AS_NULL,
+    };
+    char long_k[300], long_v[300];
+    usize f;
+    memset(long_k, 'k', sizeof(long_k) - 1);
+    long_k[sizeof(long_k) - 1] = '\0';
+    memset(long_v, 'v', sizeof(long_v) - 1);
+    long_v[sizeof(long_v) - 1] = '\0';
+
+    // compare obj_write_* with write_key + write_* across modes and flags
+    for (f = 0; f < yy_nelems(flgs); f++) {
+        yyjson_sw_opts opts = { flgs[f], 0, 0 };
+        bool allow_nan = (flgs[f] & YYJSON_WRITE_INF_AND_NAN_AS_NULL) != 0;
+        each_dst(m) {
+            wr_t a, b;
+            usize la = 0, lb = 0;
+            const char *ta, *tb;
+            wr_open(&a, *m, &opts, 2048, 0);
+            wr_open(&b, *m, &opts, 2048, 0);
+
+            yy_assert(yyjson_sw_obj_begin(&a.sw));
+            yy_assert(yyjson_sw_obj_write_str(&a.sw, "s1", "plain"));
+            yy_assert(yyjson_sw_obj_write_str(&a.sw, "s2",
+                      "a\"b\\c\n/\xe4\xb8\xad"));
+            yy_assert(yyjson_sw_obj_write_strn(&a.sw, "s3", "x\0y", 3));
+            yy_assert(yyjson_sw_obj_write_str(&a.sw, "k\"\\/\n", "val"));
+            yy_assert(yyjson_sw_obj_write_str(&a.sw, "\xe4\xb8\xad",
+                      "\xf0\x9f\x98\x80"));
+            yy_assert(yyjson_sw_obj_write_str(&a.sw, long_k, long_v));
+            yy_assert(yyjson_sw_obj_write_uint(&a.sw, "u0", 0));
+            yy_assert(yyjson_sw_obj_write_uint(&a.sw, "umax", UINT64_MAX));
+            yy_assert(yyjson_sw_obj_write_sint(&a.sw, "sneg", -42));
+            yy_assert(yyjson_sw_obj_write_sint(&a.sw, "smin", INT64_MIN));
+            yy_assert(yyjson_sw_obj_write_real(&a.sw, "r", -12.5));
+            if (allow_nan) {
+                yy_assert(yyjson_sw_obj_write_real(&a.sw, "nan", NAN));
+                yy_assert(yyjson_sw_obj_write_real(&a.sw, "inf", INFINITY));
+            }
+            yy_assert(yyjson_sw_obj_write_bool(&a.sw, "bt", true));
+            yy_assert(yyjson_sw_obj_write_bool(&a.sw, "bf", false));
+            yy_assert(yyjson_sw_obj_write_null(&a.sw, "n"));
+            yy_assert(yyjson_sw_obj_end(&a.sw));
+            yy_assert(yyjson_sw_finish(&a.sw));
+
+            yy_assert(yyjson_sw_obj_begin(&b.sw));
+            yy_assert(yyjson_sw_write_key(&b.sw, "s1") &&
+                      yyjson_sw_write_str(&b.sw, "plain"));
+            yy_assert(yyjson_sw_write_key(&b.sw, "s2") &&
+                      yyjson_sw_write_str(&b.sw, "a\"b\\c\n/\xe4\xb8\xad"));
+            yy_assert(yyjson_sw_write_key(&b.sw, "s3") &&
+                      yyjson_sw_write_strn(&b.sw, "x\0y", 3));
+            yy_assert(yyjson_sw_write_key(&b.sw, "k\"\\/\n") &&
+                      yyjson_sw_write_str(&b.sw, "val"));
+            yy_assert(yyjson_sw_write_key(&b.sw, "\xe4\xb8\xad") &&
+                      yyjson_sw_write_str(&b.sw, "\xf0\x9f\x98\x80"));
+            yy_assert(yyjson_sw_write_key(&b.sw, long_k) &&
+                      yyjson_sw_write_str(&b.sw, long_v));
+            yy_assert(yyjson_sw_write_key(&b.sw, "u0") &&
+                      yyjson_sw_write_uint(&b.sw, 0));
+            yy_assert(yyjson_sw_write_key(&b.sw, "umax") &&
+                      yyjson_sw_write_uint(&b.sw, UINT64_MAX));
+            yy_assert(yyjson_sw_write_key(&b.sw, "sneg") &&
+                      yyjson_sw_write_sint(&b.sw, -42));
+            yy_assert(yyjson_sw_write_key(&b.sw, "smin") &&
+                      yyjson_sw_write_sint(&b.sw, INT64_MIN));
+            yy_assert(yyjson_sw_write_key(&b.sw, "r") &&
+                      yyjson_sw_write_real(&b.sw, -12.5));
+            if (allow_nan) {
+                yy_assert(yyjson_sw_write_key(&b.sw, "nan") &&
+                          yyjson_sw_write_real(&b.sw, NAN));
+                yy_assert(yyjson_sw_write_key(&b.sw, "inf") &&
+                          yyjson_sw_write_real(&b.sw, INFINITY));
+            }
+            yy_assert(yyjson_sw_write_key(&b.sw, "bt") &&
+                      yyjson_sw_write_bool(&b.sw, true));
+            yy_assert(yyjson_sw_write_key(&b.sw, "bf") &&
+                      yyjson_sw_write_bool(&b.sw, false));
+            yy_assert(yyjson_sw_write_key(&b.sw, "n") &&
+                      yyjson_sw_write_null(&b.sw));
+            yy_assert(yyjson_sw_obj_end(&b.sw));
+            yy_assert(yyjson_sw_finish(&b.sw));
+
+            ta = wr_text(&a, &la);
+            tb = wr_text(&b, &lb);
+            yy_assert(la == lb && memcmp(ta, tb, la) == 0);
+            wr_close(&a);
+            wr_close(&b);
+        }
+    }
+
+    // NULL arguments
+    yy_assert(!yyjson_sw_obj_write_str(NULL, "k", "v"));
+    yy_assert(!yyjson_sw_obj_write_strn(NULL, "k", "v", 1));
+    yy_assert(!yyjson_sw_obj_write_uint(NULL, "k", 1));
+    yy_assert(!yyjson_sw_obj_write_sint(NULL, "k", -1));
+    yy_assert(!yyjson_sw_obj_write_real(NULL, "k", 1.5));
+    yy_assert(!yyjson_sw_obj_write_bool(NULL, "k", true));
+    yy_assert(!yyjson_sw_obj_write_null(NULL, "k"));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_obj_write_str(sw, NULL, "v"));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_obj_write_str(sw, "k", NULL));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw),
+                yyjson_sw_obj_write_strn(sw, "k", NULL, 1));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_obj_write_uint(sw, NULL, 1));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_obj_write_sint(sw, NULL, -1));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw),
+                yyjson_sw_obj_write_real(sw, NULL, 1.0));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw),
+                yyjson_sw_obj_write_bool(sw, NULL, true));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_obj_write_null(sw, NULL));
+
+    // invalid states (outside object, after key, after finish)
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                true, yyjson_sw_obj_write_uint(sw, "k", 1));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_arr_begin(sw), yyjson_sw_obj_write_str(sw, "k", "v"));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"),
+                yyjson_sw_obj_write_bool(sw, "k", true));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw) && yyjson_sw_finish(sw),
+                yyjson_sw_obj_write_null(sw, "k"));
+
+    // NaN/Inf and invalid UTF-8 errors
+    expect_fail(YYJSON_WRITE_ERROR_NAN_OR_INF,
+                yyjson_sw_obj_begin(sw), yyjson_sw_obj_write_real(sw, "r", NAN));
+    expect_fail(YYJSON_WRITE_ERROR_NAN_OR_INF,
+                yyjson_sw_obj_begin(sw),
+                yyjson_sw_obj_write_real(sw, "r", INFINITY));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_STRING,
+                yyjson_sw_obj_begin(sw),
+                yyjson_sw_obj_write_str(sw, "k", "abc\xFF"));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_STRING,
+                yyjson_sw_obj_begin(sw),
+                yyjson_sw_obj_write_str(sw, "k\xFF", "abc"));
+}
+
+// Single-value root documents.
 static bool sw_root(yyjson_sw *sw, usize kind) {
     switch (kind) {
     case 0: return yyjson_sw_write_null(sw);
@@ -565,7 +791,7 @@ static void test_sw_root(void) {
     }
 }
 
-// Raw values: unchanged, any bytes, with a length.
+// Raw values are copied unchanged with an explicit length.
 static void test_sw_raw(void) {
     static const char raw[] = "{\"a\" : [1,\n2] ,\"\xff\":\t0}";
     each_dst(m) {
@@ -587,7 +813,7 @@ static void test_sw_raw(void) {
         wr_close(&w);
     }
 
-    // short raw values share the window, they are not sent one by one
+    // short raw values are buffered in the window instead of flushing each one
     {
         sink_t out = {0};
         yyjson_sw sw = {0};
@@ -636,6 +862,9 @@ static void test_sw_flags(void) {
         { sw_nums, YYJSON_WRITE_FP_TO_FIXED(2), 1,
           "[0,1,18446744073709551615,-1,-9223372036854775808,"
           "9223372036854775807,0.0,-0.0,0.5,2.0,-0.5]" },
+        { sw_fp_fmt, YYJSON_WRITE_FP_TO_FIXED(2), 1, "[0.19,1.0]" },
+        { sw_fp_fmt, YYJSON_WRITE_FP_TO_FLOAT, 1, "[0.1875,1.0]" },
+        { sw_basic, YYJSON_WRITE_TRAILING_COMMAS, 2, BASIC },
         { sw_strs, YYJSON_WRITE_ESCAPE_UNICODE, 1,
           "[\"\",\"a\\\"b\\\\c\\n\\r\\t\\b\\f/\",\"\\u0001\\u001F\x7f\","
           "\"\\u4E2D\\uD83D\\uDE00\\u00A2\",\"a\\u0000b\"]" },
@@ -657,7 +886,7 @@ static void test_sw_flags(void) {
         wr_check(cases[i].fn, cases[i].flg, cases[i].depth, cases[i].expect);
     }
 
-    // a newline after the document
+    // trailing newline after the document
     {
         char pretty[sizeof(BASIC_PRETTY4) + 1], compact[sizeof(BASIC) + 1];
         snprintf(pretty, sizeof(pretty), "%s\n", BASIC_PRETTY4);
@@ -666,10 +895,9 @@ static void test_sw_flags(void) {
         wr_check(sw_basic, YYJSON_WRITE_NEWLINE_AT_END | YYJSON_WRITE_PRETTY,
                  2, pretty);
     }
-
 }
 
-// Invalid UTF-8 is an error, unless it is allowed.
+// Invalid UTF-8 is rejected unless explicitly allowed.
 static void test_sw_utf8(void) {
 #if !YYJSON_DISABLE_NON_STANDARD && !YYJSON_DISABLE_UTF8_VALIDATION
     static const char bad[] = "a\xc0\xaf" "b";
@@ -690,7 +918,7 @@ static void test_sw_utf8(void) {
         expect_sw_err(&w.sw, YYJSON_WRITE_ERROR_INVALID_STRING);
         wr_close(&w);
 
-        // the bytes are copied
+        // bytes are copied as-is
         wr_open(&w, *m, &(yyjson_sw_opts){ allow, 0, 0 }, 64, 1);
         yy_assert(yyjson_sw_obj_begin(&w.sw));
         yy_assert(yyjson_sw_write_key(&w.sw, bad));
@@ -700,7 +928,7 @@ static void test_sw_utf8(void) {
         wr_expect(&w, copied);
         wr_close(&w);
 
-        // when they are escaped, each is a replacement character
+        // when escaped, each invalid byte becomes U+FFFD
         wr_open(&w, *m, &(yyjson_sw_opts){ allow | YYJSON_WRITE_ESCAPE_UNICODE, 0, 0 },
                   64, 1);
         yy_assert(yyjson_sw_write_str(&w.sw, bad));
@@ -711,7 +939,7 @@ static void test_sw_utf8(void) {
 #endif
 }
 
-// A document after another, or many of them.
+// Multiple documents in one stream (NDJSON).
 static void test_sw_docs(void) {
     each_dst(m) {
         wr_t w;
@@ -720,9 +948,9 @@ static void test_sw_docs(void) {
         wr_open(&w, *m, NULL, 64, 1);
         sw = &w.sw;
         yy_assert(yyjson_sw_write_uint(sw, 1));
-        yy_assert(yyjson_sw_doc_next(sw));
+        yy_assert(yyjson_sw_doc_end(sw));
         yy_assert(yyjson_sw_arr_begin(sw) && yyjson_sw_arr_end(sw));
-        yy_assert(yyjson_sw_doc_next(sw));
+        yy_assert(yyjson_sw_doc_end(sw));
         yy_assert(yyjson_sw_write_uint(sw, 2));
         yy_assert(yyjson_sw_finish(sw));
         wr_expect(&w, "1\n[]\n2");
@@ -731,10 +959,20 @@ static void test_sw_docs(void) {
         wr_open(&w, *m, &(yyjson_sw_opts){ YYJSON_WRITE_NEWLINE_AT_END, 0, 0 }, 64, 1);
         sw = &w.sw;
         yy_assert(yyjson_sw_write_null(sw));
-        yy_assert(yyjson_sw_doc_next(sw));
+        yy_assert(yyjson_sw_doc_end(sw));
         yy_assert(yyjson_sw_write_bool(sw, true));
         yy_assert(yyjson_sw_finish(sw));
         wr_expect(&w, "null\ntrue\n");
+        wr_close(&w);
+
+        // the last document already has its newline
+        wr_open(&w, *m, &(yyjson_sw_opts){ YYJSON_WRITE_NEWLINE_AT_END, 0, 0 }, 6, 1);
+        sw = &w.sw;
+        yy_assert(yyjson_sw_write_null(sw));
+        yy_assert(yyjson_sw_doc_end(sw));
+        yy_assert(yyjson_sw_finish(sw));
+        yy_assert(yyjson_sw_finish(sw));
+        wr_expect(&w, "null\n");
         wr_close(&w);
 
         // every document is pretty
@@ -743,7 +981,7 @@ static void test_sw_docs(void) {
         sw = &w.sw;
         yy_assert(yyjson_sw_arr_begin(sw) && yyjson_sw_write_uint(sw, 1));
         yy_assert(yyjson_sw_arr_end(sw));
-        yy_assert(yyjson_sw_doc_next(sw));
+        yy_assert(yyjson_sw_doc_end(sw));
         yy_assert(yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"));
         yy_assert(yyjson_sw_write_null(sw) && yyjson_sw_obj_end(sw));
         yy_assert(yyjson_sw_finish(sw));
@@ -752,8 +990,7 @@ static void test_sw_docs(void) {
     }
 }
 
-// A string or a key of 4000 bytes is the same as the DOM writer gives, and the
-// invalid ones are rejected by both.
+// 4000-byte strings and keys match DOM writer output and validation.
 static void test_sw_str_bound(void) {
     const yyjson_write_flag flags[] = {
         0,
@@ -763,17 +1000,34 @@ static void test_sw_str_bound(void) {
         YYJSON_WRITE_ALLOW_INVALID_UNICODE | YYJSON_WRITE_ESCAPE_UNICODE |
         YYJSON_WRITE_LOWERCASE_HEX,
     };
-    static const unsigned char pattern[] = {
+    static const u8 pattern[] = {
         'a', '\n', '/', '\t', 0xE4, 0xB8, 0xAD, 0xF0, 0x9F, 0x98, 0x80,
         0xE0, 'a', 0xC2, 0xA2, 0x80, 0x80, 0x80, 0x80,
     };
     char src[4000];
     usize kind, f, i, key;
-    for (kind = 0; kind < 4; kind++) {
+    for (kind = 0; kind < 8; kind++) {
         for (i = 0; i < sizeof(src); i++) {
-            src[i] = kind == 0 ? (char)0x80 :
+            src[i] = kind == 0 ? '\x80' :
                      kind == 1 ? (char)pattern[i % sizeof(pattern)] :
-                     kind == 2 ? (char)pattern[i % 11] : (char)i;
+                     kind == 2 ? (char)pattern[i % 11] :
+                     kind == 3 ? (char)i : 'a';
+        }
+        if (kind >= 6) {
+            // repeated 3-byte sequences crossing output window boundaries
+            for (i = 1; i + 6 <= sizeof(src); i += 6) {
+                memcpy(src + i, "\xe4\x80\x80\xeb\xbf\xbf", 6);
+            }
+            if (kind == 7) src[1023] = '\xff';
+        } else if (kind >= 4) {
+            // escapes at varying offsets across word and window boundaries
+            const char escapes[] = "\n\t\r\b\f\"\\/";
+            usize step = kind == 4 ? 67 : 1;
+            for (i = 0; i < sizeof(src); i += step) {
+                src[i] = escapes[(i / step) % (sizeof(escapes) - 1)];
+            }
+            // switch to the general encoder and back
+            memcpy(src + 1023, "\x01\xE4\xB8\xAD", 4);
         }
         for (f = 0; f < yy_nelems(flags); f++) {
             yyjson_val val;
@@ -781,10 +1035,15 @@ static void test_sw_str_bound(void) {
             char *ref;
             unsafe_yyjson_set_strn(&val, src, sizeof(src));
             ref = yyjson_val_write(&val, flags[f], &len);
+            if (kind == 6 && !flags[f]) {
+                yy_assert(ref && len == sizeof(src) + 2);
+                yy_assert(!memcmp(ref + 1, src, sizeof(src)));
+            }
             for (key = 0; key < 2; key++) {
                 sink_t expect = {0};
-                usize cap = ref ? len + (key ? 8 : 0) : sizeof(src) * 6 + 16;
+                usize cap = ref ? len + (key ? 8 : 1) : sizeof(src) * 6 + 16;
                 if (ref) {
+                    yy_assert(len <= sizeof(src) * 6 + 2);
                     if (key) sink_puts(&expect, "{");
                     sink_put(&expect, ref, len);
                     if (key) sink_puts(&expect, ":null}");
@@ -822,33 +1081,13 @@ static void test_sw_str_bound(void) {
  * MARK: - Error
  *============================================================================*/
 
-// Expects the writer to have failed with `code`, then closes it.
-static void wr_bad(wr_t *w, yyjson_write_code code) {
-    expect_sw_err(&w->sw, code);
-    wr_close(w);
-}
-
-// Expects that `call` fails on a new writer, in every kind of output, after
-// `pre` has worked. A `code` of 0 accepts any error. `sw` is the writer.
-#define expect_fail(code, pre, call) do { \
-    each_dst(m_) { \
-        wr_t w_; \
-        yyjson_sw *sw = &w_.sw; \
-        wr_open(&w_, *m_, NULL, 64, 2); \
-        yy_assert(pre); \
-        yy_assert(!(call)); \
-        if (code) expect_sw_err(sw, code); \
-        else yy_assert(yyjson_sw_has_err(sw)); \
-        wr_close(&w_); \
-    } \
-} while (0)
-
 static void test_sw_args(void) {
     expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
                 yyjson_sw_obj_begin(sw), yyjson_sw_write_key(sw, NULL));
     expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
                 yyjson_sw_obj_begin(sw), yyjson_sw_write_keyn(sw, NULL, 0));
-    expect_fail(0, yyjson_sw_obj_begin(sw), yyjson_sw_write_keyn(sw, "x", SIZE_MAX));
+    expect_fail(0, yyjson_sw_obj_begin(sw),
+                yyjson_sw_write_keyn(sw, "x", SIZE_MAX));
     expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
                 true, yyjson_sw_write_str(sw, NULL));
     expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
@@ -860,12 +1099,12 @@ static void test_sw_args(void) {
                 true, yyjson_sw_write_rawn(sw, "", 0));
     expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
                 true, yyjson_sw_write_scalar(sw, NULL));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_VALUE_TYPE,
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
                 true, yyjson_sw_write_num(sw, NULL));
 }
 
-// Numbers may be typed or raw. Other scalars cannot be written as numbers,
-// and containers cannot be written as scalars.
+// Numbers may be typed or raw; other scalars fail `write_num`, and containers
+// fail `write_scalar`.
 static void test_sw_val_type(void) {
     char raw_num[] = { '1', '2', '3' };
     yyjson_val raw = {0}, str = {0}, arr = {0}, obj = {0}, num = {0}, odd = {0};
@@ -887,7 +1126,7 @@ static void test_sw_val_type(void) {
     expect_fail(YYJSON_WRITE_ERROR_INVALID_VALUE_TYPE,
                 true, yyjson_sw_write_scalar(sw, &obj));
 
-    // the scalars, and a raw one that is not changed
+    // scalars and unchanged raw values
     each_dst(m) {
         wr_t w;
         wr_open(&w, *m, NULL, 64, 2);
@@ -904,58 +1143,87 @@ static void test_sw_val_type(void) {
     }
 }
 
-// The calls that are not allowed at the place they are made.
+// Calls disallowed in the current writer state fail with INVALID_PARAMETER.
 static void test_sw_state(void) {
-    // a key outside of an object
+    // key outside an object
     expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
                 true, yyjson_sw_write_key(sw, "a"));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_arr_begin(sw), yyjson_sw_write_key(sw, "a"));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_arr_begin(sw), yyjson_sw_write_key(sw, "a"));
 
-    // a value in an object without a key
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw), yyjson_sw_write_null(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw), yyjson_sw_write_str(sw, "a"));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw), yyjson_sw_write_uint(sw, 1));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw), yyjson_sw_write_raw(sw, "1"));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw), yyjson_sw_arr_begin(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw), yyjson_sw_obj_begin(sw));
+    // value in an object without a key
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_write_null(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_write_str(sw, "a"));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_write_uint(sw, 1));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_write_raw(sw, "1"));
+    if (SW_DEPTH_OK(2)) {
+        expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                    yyjson_sw_obj_begin(sw), yyjson_sw_arr_begin(sw));
+        expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                    yyjson_sw_obj_begin(sw), yyjson_sw_obj_begin(sw));
+    }
 
-    // two keys in a row, or a key at the end of an object
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"),
+    // two keys in a row, or closing an object right after a key
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"),
                 yyjson_sw_write_key(sw, "b"));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"),
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"),
                 yyjson_sw_obj_end(sw));
 
-    // a container closed by the wrong call, or not open
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_arr_begin(sw), yyjson_sw_obj_end(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw), yyjson_sw_arr_end(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, true, yyjson_sw_arr_end(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, true, yyjson_sw_obj_end(sw));
+    // mismatched or unmatched container close
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_arr_begin(sw), yyjson_sw_obj_end(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw), yyjson_sw_arr_end(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                true, yyjson_sw_arr_end(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                true, yyjson_sw_obj_end(sw));
 
-    // a second root value
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw), yyjson_sw_write_null(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw), yyjson_sw_arr_begin(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw), yyjson_sw_write_key(sw, "a"));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw), yyjson_sw_write_str(sw, "a"));
+    // second root value without doc_end
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw), yyjson_sw_write_null(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw), yyjson_sw_arr_begin(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw), yyjson_sw_write_key(sw, "a"));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw), yyjson_sw_write_str(sw, "a"));
 
-    // a next document in a wrong place
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, true, yyjson_sw_doc_next(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_arr_begin(sw), yyjson_sw_doc_next(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw) && yyjson_sw_finish(sw),
-                yyjson_sw_doc_next(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw) && yyjson_sw_doc_next(sw),
-                yyjson_sw_doc_next(sw));
+    // doc_end without a complete root
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                true, yyjson_sw_doc_end(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_arr_begin(sw), yyjson_sw_doc_end(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw) && yyjson_sw_finish(sw),
+                yyjson_sw_doc_end(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw) && yyjson_sw_doc_end(sw),
+                yyjson_sw_doc_end(sw));
 
-    // a finish that is too early
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, true, yyjson_sw_finish(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_arr_begin(sw), yyjson_sw_finish(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"),
+    // premature finish
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                true, yyjson_sw_finish(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_arr_begin(sw), yyjson_sw_finish(sw));
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_obj_begin(sw) && yyjson_sw_write_key(sw, "a"),
                 yyjson_sw_finish(sw));
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw) && yyjson_sw_doc_next(sw),
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+                yyjson_sw_write_null(sw) && yyjson_sw_doc_end(sw) &&
+                yyjson_sw_arr_begin(sw),
                 yyjson_sw_finish(sw));
 
-    // a finish is final: no more writes, and a finish again is the same
+    // writes after finish fail; repeating finish is a no-op
 #define after_finish(call) \
-    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, yyjson_sw_write_null(sw) && yyjson_sw_finish(sw), call)
+    expect_fail(YYJSON_WRITE_ERROR_INVALID_PARAMETER, \
+                yyjson_sw_write_null(sw) && yyjson_sw_finish(sw), call)
     after_finish(yyjson_sw_write_str(sw, "a"));
     after_finish(yyjson_sw_write_strn(sw, "a", 1));
     after_finish(yyjson_sw_write_uint(sw, 1));
@@ -967,7 +1235,8 @@ static void test_sw_state(void) {
 #undef after_finish
     each_dst(m) {
         wr_t w;
-        wr_open(&w, *m, &(yyjson_sw_opts){ YYJSON_WRITE_NEWLINE_AT_END, 0, 0 }, 64, 2);
+        wr_open(&w, *m, &(yyjson_sw_opts){ YYJSON_WRITE_NEWLINE_AT_END, 0, 0 },
+                64, 2);
         yy_assert(yyjson_sw_write_null(&w.sw));
         yy_assert(yyjson_sw_finish(&w.sw));
         yy_assert(yyjson_sw_finish(&w.sw));
@@ -979,12 +1248,12 @@ static void test_sw_state(void) {
 
 static void test_sw_nan(void) {
     f64 bad[5];
+    usize i;
     bad[0] = INFINITY;
     bad[1] = -INFINITY;
     bad[2] = NAN;
     bad[3] = -NAN;
     bad[4] = HUGE_VAL;
-    usize i;
     each_dst(m) {
         for (i = 0; i < yy_nelems(bad); i++) {
             wr_t w;
@@ -994,7 +1263,7 @@ static void test_sw_nan(void) {
             };
             usize f;
             for (f = 0; f < yy_nelems(flg); f++) {
-                // never a literal, with or without the flag of the DOM
+                // streaming writer never writes NaN/Inf literals
                 wr_open(&w, *m, &(yyjson_sw_opts){ flg[f], 0, 0 }, 64, 1);
                 yy_assert(yyjson_sw_arr_begin(&w.sw));
                 yy_assert(!yyjson_sw_write_real(&w.sw, bad[i]));
@@ -1012,7 +1281,7 @@ static void test_sw_nan(void) {
     }
 }
 
-// The first error stays, the calls that follow do nothing.
+// Errors are sticky: subsequent calls fail without changing the first error.
 static void test_sw_sticky(void) {
     each_dst(m) {
         wr_t w;
@@ -1048,7 +1317,7 @@ static void test_sw_sticky(void) {
         yy_assert(!yyjson_sw_obj_begin(sw));
         yy_assert(!yyjson_sw_arr_end(sw));
         yy_assert(!yyjson_sw_obj_end(sw));
-        yy_assert(!yyjson_sw_doc_next(sw));
+        yy_assert(!yyjson_sw_doc_end(sw));
         yy_assert(!yyjson_sw_flush(sw));
         yy_assert(!yyjson_sw_finish(sw));
         yy_assert(yyjson_sw_get_err(sw, &err2) == err1.code);
@@ -1065,23 +1334,29 @@ static void test_sw_sticky(void) {
  *============================================================================*/
 
 static void test_sw_depth(void) {
+    if (!SW_DEPTH_OK(3)) return;
     each_dst(m) {
         wr_t w;
         yyjson_sw *sw;
         wr_open(&w, *m, NULL, 64, 3);
         sw = &w.sw;
         yy_assert(yyjson_sw_depth(sw) == 0);
+        yy_assert(yyjson_sw_ctn_type(sw) == YYJSON_TYPE_NONE);
         yy_assert(yyjson_sw_obj_begin(sw) && yyjson_sw_depth(sw) == 1);
         yy_assert(yyjson_sw_write_key(sw, "a") && yyjson_sw_depth(sw) == 1);
+        yy_assert(yyjson_sw_ctn_type(sw) == YYJSON_TYPE_OBJ);
         yy_assert(yyjson_sw_arr_begin(sw) && yyjson_sw_depth(sw) == 2);
+        yy_assert(yyjson_sw_ctn_type(sw) == YYJSON_TYPE_ARR);
         yy_assert(yyjson_sw_write_null(sw) && yyjson_sw_depth(sw) == 2);
         yy_assert(yyjson_sw_arr_begin(sw) && yyjson_sw_depth(sw) == 3);
         yy_assert(yyjson_sw_arr_end(sw) && yyjson_sw_depth(sw) == 2);
         yy_assert(yyjson_sw_arr_end(sw) && yyjson_sw_depth(sw) == 1);
+        yy_assert(yyjson_sw_ctn_type(sw) == YYJSON_TYPE_OBJ);
         yy_assert(yyjson_sw_write_key(sw, "b"));
         yy_assert(yyjson_sw_obj_begin(sw) && yyjson_sw_obj_end(sw));
         yy_assert(yyjson_sw_depth(sw) == 1);
         yy_assert(yyjson_sw_obj_end(sw) && yyjson_sw_depth(sw) == 0);
+        yy_assert(yyjson_sw_ctn_type(sw) == YYJSON_TYPE_NONE);
         yy_assert(yyjson_sw_finish(sw) && yyjson_sw_depth(sw) == 0);
         wr_close(&w);
     }
@@ -1091,6 +1366,12 @@ static void test_sw_max_depth(void) {
     usize obj, lim, depth;
     for (obj = 0; obj < 2; obj++) {
         for (lim = 1; lim <= 4; lim++) {
+            usize eff = lim;
+#if YYJSON_WRITER_DEPTH_LIMIT
+            if (eff > (usize)YYJSON_WRITER_DEPTH_LIMIT) {
+                eff = (usize)YYJSON_WRITER_DEPTH_LIMIT;
+            }
+#endif
             for (depth = 1; depth <= 6; depth++) {
                 each_dst(m) {
                     wr_t w;
@@ -1104,13 +1385,13 @@ static void test_sw_max_depth(void) {
                         ok = ok && (obj ? yyjson_sw_obj_begin(sw) :
                                           yyjson_sw_arr_begin(sw));
                     }
-                    if (depth <= lim) {
+                    if (depth <= eff) {
                         yy_assert(ok);
                         expect_sw_ok(sw);
                         wr_close(&w);
                     } else {
                         yy_assert(!ok);
-                        yy_assert(yyjson_sw_depth(sw) == lim);
+                        yy_assert(yyjson_sw_depth(sw) == eff);
                         wr_bad(&w, YYJSON_WRITE_ERROR_DEPTH);
                     }
                 }
@@ -1119,7 +1400,7 @@ static void test_sw_max_depth(void) {
     }
 }
 
-// A document that is deeper than a buffer, or a window.
+// Deep nesting exceeding the buffer or callback window size.
 static void test_sw_deep(void) {
     enum { depth = 20000 };
     char *expect;
@@ -1146,12 +1427,10 @@ static void test_sw_deep(void) {
     free(expect);
 }
 
-// The nesting that needs the indent of many spaces, longer than the pieces
-// that the writer copies. The DOM writer, which builds the expected text,
-// rejects a document at the compile-time depth limit, so the shape stays
-// one level inside that limit.
+// Deep pretty-printed indentation exceeding the writer's indent chunk size.
+// Keeps depth one level below the compile-time limit so DOM can build `expect`.
 static void test_sw_deep_pretty(void) {
-    usize steps = 69; /* root array, then an object and an array each step */
+    usize steps = 69; // root array, then an object and an array each step
     usize depth, f;
     const yyjson_write_flag flags[] = {
         YYJSON_WRITE_PRETTY,
@@ -1213,18 +1492,20 @@ static void test_sw_deep_pretty(void) {
  * MARK: - Memory
  *============================================================================*/
 
-// A document, and the smallest buffer that it fits. A buffer holds the
-// output and the stack of the open containers, an open or a close needs the
-// stack byte of its container.
+// Each document fits in a buffer of its output size plus one byte.
 typedef struct {
     sw_script fn;
     yyjson_write_flag flg;
-    usize min_cap;
+    usize depth;
     const char *expect;
 } fit_case;
 
 static bool sw_null(yyjson_sw *sw) {
     return yyjson_sw_write_null(sw);
+}
+
+static bool sw_line(yyjson_sw *sw) {
+    return yyjson_sw_write_null(sw) && yyjson_sw_doc_end(sw);
 }
 
 static bool sw_empty(yyjson_sw *sw) {
@@ -1272,32 +1553,36 @@ static bool sw_escapes(yyjson_sw *sw) {
 
 static void test_sw_fit(void) {
     const fit_case cases[] = {
-        { sw_null, 0, 4, "null" },
-        { sw_empty, 0, 3, "[]" },
-        { sw_one, 0, 7, "[null]" },
-        { sw_comma, 0, 7, "[1,[]]" },
-        { sw_member, 0, 8, "{\"a\":1}" },
-        { sw_triple, 0, 11, "[[[null]]]" },
-        { sw_two_strs, 0, 21, "[\"1234567890\",\"a\\n\"]" },
-        { sw_long_str, 0, 82,
+        { sw_null, 0, 0, "null" },
+        { sw_empty, 0, 1, "[]" },
+        { sw_one, 0, 1, "[null]" },
+        { sw_comma, 0, 2, "[1,[]]" },
+        { sw_member, 0, 1, "{\"a\":1}" },
+        { sw_triple, 0, 3, "[[[null]]]" },
+        { sw_two_strs, 0, 1, "[\"1234567890\",\"a\\n\"]" },
+        { sw_long_str, 0, 0,
           "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
           "aaaaaaaaaaaaaaa\"" },
-        { sw_escapes, 0, 42,
+        { sw_escapes, 0, 0,
           "\"\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\\n\"" },
-        { sw_one, YYJSON_WRITE_PRETTY, 13, "[\n    null\n]" },
-        { sw_one, YYJSON_WRITE_PRETTY_TWO_SPACES, 11, "[\n  null\n]" },
-        { sw_one, YYJSON_WRITE_PRETTY_TABS, 10, "[\n\tnull\n]" },
-        { sw_one, YYJSON_WRITE_NEWLINE_AT_END, 7, "[null]\n" },
-        { sw_null, YYJSON_WRITE_NEWLINE_AT_END, 5, "null\n" },
+        { sw_one, YYJSON_WRITE_PRETTY, 1, "[\n    null\n]" },
+        { sw_one, YYJSON_WRITE_PRETTY_TWO_SPACES, 1, "[\n  null\n]" },
+        { sw_one, YYJSON_WRITE_PRETTY_TABS, 1, "[\n\tnull\n]" },
+        { sw_one, YYJSON_WRITE_NEWLINE_AT_END, 1, "[null]\n" },
+        { sw_null, YYJSON_WRITE_NEWLINE_AT_END, 0, "null\n" },
+        { sw_line, 0, 0, "null\n" },
+        { sw_line, YYJSON_WRITE_NEWLINE_AT_END, 0, "null\n" },
     };
     usize i, cap;
     for (i = 0; i < yy_nelems(cases); i++) {
-        for (cap = cases[i].min_cap - 1; cap <= cases[i].min_cap + 2; cap++) {
+        usize len = strlen(cases[i].expect);
+        if (!SW_DEPTH_OK(cases[i].depth)) continue;
+        for (cap = len; cap <= len + 3; cap++) {
             wr_t w;
             bool ok;
             wr_open(&w, dst_modes[0], &(yyjson_sw_opts){ cases[i].flg, 0, 0 }, cap, 0);
             ok = cases[i].fn(&w.sw) && yyjson_sw_finish(&w.sw);
-            if (cap < cases[i].min_cap) {
+            if (cap < len + 1) {
                 yy_assert(!ok);
                 wr_bad(&w, YYJSON_WRITE_ERROR_BUFFER_LIMIT);
             } else {
@@ -1307,6 +1592,15 @@ static void test_sw_fit(void) {
             }
         }
     }
+    // 1-byte buffer only has room for the null-terminator
+    {
+        yyjson_sw sw;
+        char buf[1] = { 0x5A };
+        yy_assert(yyjson_sw_init_buf(&sw, buf, 1, NULL));
+        yy_assert(!yyjson_sw_write_uint(&sw, 0));
+        expect_sw_err(&sw, YYJSON_WRITE_ERROR_BUFFER_LIMIT);
+        yyjson_sw_free(&sw);
+    }
 }
 
 
@@ -1315,7 +1609,7 @@ static void test_sw_fit(void) {
  * MARK: - Callback
  *============================================================================*/
 
-// Flush pushes the buffered bytes, it does not change the length.
+// Flush sends buffered bytes without changing total output length.
 static void test_sw_flush(void) {
     sink_t out = {0};
     yyjson_sw sw = {0};
@@ -1338,15 +1632,24 @@ static void test_sw_flush(void) {
 
     // the document goes on
     yy_assert(yyjson_sw_write_key(&sw, "b"));
-    yy_assert(yyjson_sw_arr_begin(&sw));
-    yy_assert(yyjson_sw_write_str(&sw, "x"));
-    yy_assert(yyjson_sw_flush(&sw));
-    yy_assert(yyjson_sw_write_str(&sw, "y"));
-    yy_assert(yyjson_sw_arr_end(&sw));
+    if (SW_DEPTH_OK(2)) {
+        yy_assert(yyjson_sw_arr_begin(&sw));
+        yy_assert(yyjson_sw_write_str(&sw, "x"));
+        yy_assert(yyjson_sw_flush(&sw));
+        yy_assert(yyjson_sw_write_str(&sw, "y"));
+        yy_assert(yyjson_sw_arr_end(&sw));
+    } else {
+        yy_assert(yyjson_sw_write_str(&sw, "x"));
+        yy_assert(yyjson_sw_flush(&sw));
+        yy_assert(yyjson_sw_write_key(&sw, "c"));
+        yy_assert(yyjson_sw_write_str(&sw, "y"));
+    }
     yy_assert(yyjson_sw_obj_end(&sw));
     yy_assert(yyjson_sw_finish(&sw));
     yy_assert(out.len == yyjson_sw_len(&sw));
-    yy_assert(!strcmp(out.dat, "{\"a\":1,\"b\":[\"x\",\"y\"]}"));
+    yy_assert(!strcmp(out.dat, SW_DEPTH_OK(2) ?
+                      "{\"a\":1,\"b\":[\"x\",\"y\"]}" :
+                      "{\"a\":1,\"b\":\"x\",\"c\":\"y\"}"));
     yyjson_sw_free(&sw);
     sink_free(&out);
 
@@ -1359,18 +1662,47 @@ static void test_sw_flush(void) {
     yyjson_sw_free(&sw);
     sink_free(&out);
 
-    // memory has nowhere to push to
-    yy_assert(yyjson_sw_init_mem(&sw, buf, sizeof(buf), NULL));
+    // flush each line as it is written
+    yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out, NULL, NULL));
+    yy_assert(yyjson_sw_write_uint(&sw, 1));
+    yy_assert(yyjson_sw_doc_end(&sw));
+    yy_assert(out.calls == 0);
+    yy_assert(yyjson_sw_flush(&sw));
+    yy_assert(!strcmp(out.dat, "1\n"));
+    yy_assert(yyjson_sw_write_uint(&sw, 2));
+    yy_assert(yyjson_sw_doc_end(&sw));
+    yy_assert(yyjson_sw_flush(&sw));
+    yy_assert(!strcmp(out.dat, "1\n2\n"));
+    yy_assert(yyjson_sw_finish(&sw));
+    yy_assert(out.calls == 2);
+    yyjson_sw_free(&sw);
+    sink_free(&out);
+
+    // memory writers have nowhere to push to
+    yy_assert(yyjson_sw_init_buf(&sw, buf, sizeof(buf), NULL));
     yy_assert(yyjson_sw_arr_begin(&sw));
     yy_assert(yyjson_sw_flush(&sw));
     yy_assert(yyjson_sw_len(&sw) == 1);
     yy_assert(yyjson_sw_arr_end(&sw));
     yy_assert(yyjson_sw_finish(&sw));
-    yy_assert(yyjson_sw_len(&sw) == 2 && !memcmp(buf, "[]", 2));
+    yy_assert(yyjson_sw_len(&sw) == 2 && !memcmp(buf, "[]", 3));
+    yyjson_sw_free(&sw);
+
+    yy_assert(yyjson_sw_init_dyn(&sw, 0, NULL, NULL));
+    yy_assert(yyjson_sw_arr_begin(&sw));
+    yy_assert(yyjson_sw_flush(&sw));
+    yy_assert(yyjson_sw_len(&sw) == 1);
+    yy_assert(yyjson_sw_arr_end(&sw));
+    yy_assert(yyjson_sw_finish(&sw));
+    {
+        usize len = 0;
+        const char *dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat != NULL && len == 2 && !memcmp(dat, "[]", 3));
+    }
     yyjson_sw_free(&sw);
 }
 
-// Sets `n` bytes of a string that has escapes, and the escaped text of it.
+// Builds `n` repeats of a test string along with its expected escaped output.
 static void str_make(sink_t *src, sink_t *ref, usize kind, usize n, bool esc) {
     static const char *units[] = {
         "x", "a\n\t\"\\", "A\xe4\xb8\xad\xf0\x9f\x98\x80",
@@ -1386,8 +1718,7 @@ static void str_make(sink_t *src, sink_t *ref, usize kind, usize n, bool esc) {
     }
 }
 
-// A string, a key, or a raw value that is much longer than the window is
-// written in pieces, and does not change.
+// Strings, keys, and raw values much longer than the window write in chunks.
 static void test_sw_long(void) {
     static const usize counts[] = { 0, 1, 2, 3, 10, 31, 64, 129, 500, 2000 };
     usize kind, i, f;
@@ -1406,7 +1737,7 @@ static void test_sw_long(void) {
                 sink_puts(&expect, "\"");
                 each_dst(m) {
                     wr_t w;
-                    wr_open(&w, *m, &(yyjson_sw_opts){ flg, 0, 0 }, expect.len, 0);
+                    wr_open(&w, *m, &(yyjson_sw_opts){ flg, 0, 0 }, expect.len + 1, 0);
                     yy_assert(yyjson_sw_write_strn(&w.sw, src.dat, src.len));
                     yy_assert(yyjson_sw_finish(&w.sw));
                     wr_expect(&w, expect.dat);
@@ -1417,14 +1748,13 @@ static void test_sw_long(void) {
                 expect.len = 0;
                 sink_puts(&expect, "{\"");
                 sink_puts(&expect, ref.dat);
-                sink_puts(&expect, "\":[]}");
+                sink_puts(&expect, "\":0}");
                 each_dst(m) {
                     wr_t w;
-                    wr_open(&w, *m, &(yyjson_sw_opts){ flg, 0, 0 }, expect.len + 1, 2);
+                    wr_open(&w, *m, &(yyjson_sw_opts){ flg, 0, 0 }, expect.len + 1, 1);
                     yy_assert(yyjson_sw_obj_begin(&w.sw));
                     yy_assert(yyjson_sw_write_keyn(&w.sw, src.dat, src.len));
-                    yy_assert(yyjson_sw_arr_begin(&w.sw));
-                    yy_assert(yyjson_sw_arr_end(&w.sw));
+                    yy_assert(yyjson_sw_write_uint(&w.sw, 0));
                     yy_assert(yyjson_sw_obj_end(&w.sw));
                     yy_assert(yyjson_sw_finish(&w.sw));
                     wr_expect(&w, expect.dat);
@@ -1456,9 +1786,128 @@ static void test_sw_long(void) {
     }
 }
 
-// The window: no chunk is larger, and a larger window has less calls.
+// Long plain ASCII prefix followed by a late escape or UTF-8 sequence.
+static void test_sw_late_escape(void) {
+    static const usize prefixes[] = { 255, 256, 257, 288, 1024, 4095, 4096 };
+    static const char *tails[] = {
+        "", "\"", "\n", "\\", "/", "\x01", "\xe4\xb8\xad", "\"tail\\",
+    };
+    const yyjson_write_flag flgs[] = {
+        0, YYJSON_WRITE_ESCAPE_SLASHES, YYJSON_WRITE_ESCAPE_UNICODE,
+    };
+    usize i, t, f;
+
+    for (i = 0; i < yy_nelems(prefixes); i++) {
+        for (t = 0; t < yy_nelems(tails); t++) {
+            usize plen = prefixes[i];
+            usize tlen = strlen(tails[t]);
+            usize len = plen + tlen;
+            char *buf = (char *)malloc(len + 1);
+            yyjson_val val;
+            yy_assert(buf != NULL);
+            memset(buf, 'a', plen);
+            memcpy(buf + plen, tails[t], tlen + 1);
+            unsafe_yyjson_set_strn(&val, buf, len);
+
+            for (f = 0; f < yy_nelems(flgs); f++) {
+                usize ref_len = 0;
+                char *ref = yyjson_val_write(&val, flgs[f], &ref_len);
+                yy_assert(ref != NULL);
+
+                each_dst(m) {
+                    wr_t w;
+                    wr_open(&w, *m, &(yyjson_sw_opts){ flgs[f], 0, 0 },
+                            ref_len + 1, 0);
+                    yy_assert(yyjson_sw_write_strn(&w.sw, buf, len));
+                    yy_assert(yyjson_sw_finish(&w.sw));
+                    wr_expect(&w, ref);
+                    wr_close(&w);
+                }
+
+                // exact memory boundary: ref_len fails, ref_len + 1 fits
+                {
+                    char *mem = (char *)malloc(ref_len + 1);
+                    yyjson_sw sw;
+                    yyjson_sw_opts opts = { flgs[f], 0, 0 };
+                    yy_assert(mem != NULL);
+                    yy_assert(yyjson_sw_init_buf(&sw, mem, ref_len, &opts));
+                    yy_assert(!yyjson_sw_write_strn(&sw, buf, len) ||
+                              !yyjson_sw_finish(&sw));
+                    expect_sw_err(&sw, YYJSON_WRITE_ERROR_BUFFER_LIMIT);
+                    yyjson_sw_free(&sw);
+                    free(mem);
+                }
+
+                free(ref);
+            }
+            free(buf);
+        }
+    }
+
+#if !YYJSON_DISABLE_UTF8_VALIDATION
+    // invalid UTF-8 after a long plain prefix
+    {
+        usize plen = 1024;
+        char *buf = (char *)malloc(plen + 2);
+        yy_assert(buf != NULL);
+        memset(buf, 'a', plen);
+        buf[plen] = '\xff';
+        buf[plen + 1] = 'b';
+
+        each_dst(m) {
+            wr_t w;
+            wr_open(&w, *m, NULL, plen + 64, 0);
+            yy_assert(!yyjson_sw_write_strn(&w.sw, buf, plen + 2));
+            wr_bad(&w, YYJSON_WRITE_ERROR_INVALID_STRING);
+        }
+
+#if !YYJSON_DISABLE_NON_STANDARD
+        {
+            yyjson_val val;
+            usize ref_len = 0;
+            char *ref;
+            unsafe_yyjson_set_strn(&val, buf, plen + 2);
+            ref = yyjson_val_write(&val, YYJSON_WRITE_ALLOW_INVALID_UNICODE,
+                                   &ref_len);
+            yy_assert(ref != NULL);
+            each_dst(m) {
+                wr_t w;
+                wr_open(&w, *m,
+                        &(yyjson_sw_opts){ YYJSON_WRITE_ALLOW_INVALID_UNICODE,
+                                           0, 0 },
+                        ref_len + 1, 0);
+                yy_assert(yyjson_sw_write_strn(&w.sw, buf, plen + 2));
+                yy_assert(yyjson_sw_finish(&w.sw));
+                wr_expect(&w, ref);
+                wr_close(&w);
+            }
+            free(ref);
+        }
+#endif
+        free(buf);
+    }
+#endif
+
+    // callback failure while writing the long plain prefix
+    for (i = 0; i <= 2; i++) {
+        char src[257];
+        yyjson_sw sw;
+        yyjson_sw_opts opt = { 0, 0, 16 };
+        fail_t fail = { i };
+        memset(src, 'a', 256);
+        src[256] = '\n';
+        yy_assert(yyjson_sw_init_cb(&sw, fail_write, &fail, &opt, NULL));
+        yy_assert(!yyjson_sw_write_strn(&sw, src, sizeof(src)));
+        expect_sw_err(&sw, YYJSON_WRITE_ERROR_STREAMING_IO);
+        yy_assert(!yyjson_sw_finish(&sw));
+        expect_sw_err(&sw, YYJSON_WRITE_ERROR_STREAMING_IO);
+        yyjson_sw_free(&sw);
+    }
+}
+
+// Chunks never exceed `win_size`, and larger windows make fewer calls.
 static void test_sw_win_size(void) {
-    static const usize wins[] = { 5, 6, 7, 100, 128, 4096, 16384, 70000 };
+    static const usize wins[] = { 1, 2, 3, 4, 5, 6, 7, 100, 128, 4096, 16384, 70000 };
     sink_t src = {0}, ref = {0}, expect = {0};
     usize i, prev = (usize)-1;
     str_make(&src, &ref, 1, 1000, false);
@@ -1486,6 +1935,41 @@ static void test_sw_win_size(void) {
     }
     yy_assert(prev == 1);
 
+    // direct writes to the callback can fill the full window
+    for (i = 0; i < 2; i++) {
+        wr_t w;
+        dst_mode m = { i ? DST_POOL : DST_CB, 8 };
+        wr_open(&w, m, NULL, 0, 1);
+        yy_assert(yyjson_sw_arr_begin(&w.sw));
+        yy_assert(yyjson_sw_write_str(&w.sw, "0123456789abcdef"));
+        yy_assert(w.out.max_chunk > 0 && w.out.max_chunk <= m.win);
+        w.out.max_chunk = 0;
+        yy_assert(yyjson_sw_write_raw(&w.sw, "1234567890"));
+        yy_assert(w.out.max_chunk == m.win);
+        yy_assert(yyjson_sw_arr_end(&w.sw));
+        yy_assert(yyjson_sw_finish(&w.sw));
+        wr_expect(&w, "[\"0123456789abcdef\",1234567890]");
+        wr_close(&w);
+    }
+
+#if !YYJSON_WRITER_DEPTH_LIMIT
+    // deep nesting grows the buffer instead of flushing tiny chunks
+    {
+        enum { win = 512, depth = win - 4 };
+        yyjson_sw_opts opts = { 0, 0, win };
+        sink_t out = {0};
+        yyjson_sw sw = {0};
+        yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out, &opts, NULL));
+        for (i = 0; i < depth; i++) yy_assert(yyjson_sw_arr_begin(&sw));
+        for (i = 0; i < 1024; i++) yy_assert(yyjson_sw_write_uint(&sw, 123));
+        for (i = 0; i < depth; i++) yy_assert(yyjson_sw_arr_end(&sw));
+        yy_assert(yyjson_sw_finish(&sw));
+        yy_assert(out.calls < 16);
+        yyjson_sw_free(&sw);
+        sink_free(&out);
+    }
+#endif
+
     sink_free(&src);
     sink_free(&ref);
     sink_free(&expect);
@@ -1501,27 +1985,33 @@ static void test_sw_options(void) {
     yyjson_alc alc;
     char buf[64];
 
-    yy_assert(yyjson_sw_init_mem(&sw, buf, sizeof(buf), &opts));
+    yy_assert(yyjson_sw_init_buf(&sw, buf, sizeof(buf), &opts));
     yy_assert(sw.max_depth == (YYJSON_WRITER_DEPTH_LIMIT ?
                                YYJSON_WRITER_DEPTH_LIMIT : SIZE_MAX));
     yy_assert(yyjson_sw_write_null(&sw) && yyjson_sw_finish(&sw));
     yyjson_sw_free(&sw);
     opts.max_depth = SIZE_MAX;
-    yy_assert(yyjson_sw_init_mem(&sw, buf, sizeof(buf), &opts));
+    yy_assert(yyjson_sw_init_buf(&sw, buf, sizeof(buf), &opts));
     yy_assert(sw.max_depth == (YYJSON_WRITER_DEPTH_LIMIT ?
                                YYJSON_WRITER_DEPTH_LIMIT : SIZE_MAX));
     yyjson_sw_free(&sw);
 #if YYJSON_WRITER_DEPTH_LIMIT
     opts.max_depth = (usize)YYJSON_WRITER_DEPTH_LIMIT + 1;
-    yy_assert(yyjson_sw_init_mem(&sw, buf, sizeof(buf), &opts));
+    yy_assert(yyjson_sw_init_buf(&sw, buf, sizeof(buf), &opts));
     yy_assert(sw.max_depth == (usize)YYJSON_WRITER_DEPTH_LIMIT);
     yyjson_sw_free(&sw);
 #endif
     opts.max_depth = 0;
-    opts.win_size = 4;
-    yy_assert(!yyjson_sw_init_cb(&sw, sink_write, &out, &opts, NULL));
-    expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
+    opts.win_size = 1;
+    yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out, &opts, NULL));
+    yy_assert(yyjson_sw_arr_begin(&sw) &&
+              yyjson_sw_write_bool(&sw, false) &&
+              yyjson_sw_write_null(&sw) &&
+              yyjson_sw_arr_end(&sw) &&
+              yyjson_sw_finish(&sw));
+    yy_assert(out.len == 12 && !memcmp(out.dat, "[false,null]", 12));
     yyjson_sw_free(&sw);
+    sink_free(&out);
 
     opts.win_size = (usize)1 << 20;
     test_alc_init(&alc, &ctx, NULL, 1, SIZE_MAX);
@@ -1536,7 +2026,18 @@ static void test_sw_options(void) {
     expect_sw_err(&sw, YYJSON_WRITE_ERROR_MEMORY_ALLOCATION);
     yyjson_sw_free(&sw);
 
-    // A pool makes the window an upper bound.
+    opts.win_size = SIZE_MAX;
+    yy_assert(!yyjson_sw_init_cb(&sw, sink_write, &out, &opts, NULL));
+    expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
+    yyjson_sw_free(&sw);
+    yy_assert(!yyjson_sw_init_buf(&sw, buf, SIZE_MAX, NULL));
+    expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
+    yyjson_sw_free(&sw);
+    yy_assert(!yyjson_sw_init_dyn(&sw, SIZE_MAX, NULL, NULL));
+    expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
+    yyjson_sw_free(&sw);
+
+    // with a pool, win_size acts as an upper bound
     pool_init(&pool, 1024, 0);
     opts.win_size = 4096;
     yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out, &opts, &pool.alc));
@@ -1554,8 +2055,7 @@ static void test_sw_options(void) {
  * MARK: - I/O
  *============================================================================*/
 
-// A document with pieces that go through the window, and straight to the
-// callback.
+// Document mixing buffered writes and direct callback writes.
 static bool sw_big(yyjson_sw *sw) {
     static const char raw[] =
         "{\"r\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,"
@@ -1569,12 +2069,13 @@ static bool sw_big(yyjson_sw *sw) {
         if (!yyjson_sw_write_strn(sw, str, sizeof(str)) ||
             !yyjson_sw_write_rawn(sw, raw, sizeof(raw) - 1) ||
             !yyjson_sw_write_uint(sw, i) ||
-            !yyjson_sw_arr_begin(sw) || !yyjson_sw_arr_end(sw)) return false;
+            (SW_DEPTH_OK(2) &&
+             (!yyjson_sw_arr_begin(sw) || !yyjson_sw_arr_end(sw)))) return false;
     }
     return yyjson_sw_arr_end(sw);
 }
 
-// A callback that fails at any call: an error, and nothing after it.
+// Callback failure at any point sets STREAMING_IO and stops further writes.
 static void test_sw_io(void) {
     static const usize wins[] = { 0, 5, 64 };
     usize w, done_calls = 0;
@@ -1609,7 +2110,7 @@ static void test_sw_io(void) {
         yy_assert(yyjson_sw_init_cb(&sw, fail_write, &fail, NULL, NULL));
         yy_assert(yyjson_sw_write_null(&sw));
         yy_assert(yyjson_sw_flush(&sw));
-        yy_assert(yyjson_sw_doc_next(&sw));
+        yy_assert(yyjson_sw_doc_end(&sw));
         yy_assert(yyjson_sw_write_null(&sw));
         yy_assert(!yyjson_sw_finish(&sw));
         expect_sw_err(&sw, YYJSON_WRITE_ERROR_STREAMING_IO);
@@ -1623,10 +2124,9 @@ static void test_sw_io(void) {
  * MARK: - Pool
  *============================================================================*/
 
-// A pool that is much smaller than the guaranteed size, writes a small
-// document through a small window.
+// Minimum pool size handles small documents through a small window.
 static void test_sw_pool_min(void) {
-    static const usize wins[] = { 0, 5, 31 };
+    static const usize wins[] = { 0, 1, 5, 31 };
     static const char *expects[] = {
         "[false,null,-9223372036854775808,0.5,\"a\\n\",[]]",
         "[\n    false,\n    null,\n    -9223372036854775808,\n"
@@ -1634,14 +2134,15 @@ static void test_sw_pool_min(void) {
     };
     const yyjson_write_flag flags[] = { 0, YYJSON_WRITE_PRETTY };
     usize off, w, f;
-    yy_assert(YYJSON_SW_POOL_SIZE(0, 0) == YYJSON_STREAMING_POOL_SIZE_MIN);
+    yy_assert(YYJSON_SW_POOL_SIZE(0, 0) == YYJSON_SW_POOL_SIZE_MIN);
+    if (!SW_DEPTH_OK(2)) return;
     for (off = 0; off < 16; off++) {
         for (w = 0; w < yy_nelems(wins); w++) {
             for (f = 0; f < yy_nelems(flags); f++) {
                 pool_t pool;
                 sink_t out = {0};
                 yyjson_sw sw = {0};
-                pool_init(&pool, YYJSON_STREAMING_POOL_SIZE_MIN, off);
+                pool_init(&pool, YYJSON_SW_POOL_SIZE_MIN, off);
                 yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out,
                           &(yyjson_sw_opts){ flags[f], 0, wins[w] }, &pool.alc));
                 yy_assert(yyjson_sw_arr_begin(&sw));
@@ -1664,7 +2165,7 @@ static void test_sw_pool_min(void) {
     }
 }
 
-// The guaranteed size takes any depth and window, with a long string.
+// `YYJSON_SW_POOL_SIZE` fits any requested depth and window with a long string.
 static void test_sw_pool_guarantee(void) {
     static const usize depths[] = { 0, 1, 257, 1025 };
     static const usize wins[] = { 0, 5, 7, 127, 128, 1024, 16384 };
@@ -1703,7 +2204,7 @@ static void test_sw_pool_guarantee(void) {
     }
 }
 
-// A pool that is too small for the depth is a limit error, no crash.
+// Exceeding pool capacity for deep nesting fails cleanly with BUFFER_LIMIT.
 static void test_sw_pool_limit(void) {
     static const usize depths[] = { 512, 2048 };
     usize d, i;
@@ -1714,7 +2215,7 @@ static void test_sw_pool_limit(void) {
         yyjson_sw sw = {0};
         bool ok = true;
         if (!SW_DEPTH_OK(depth)) continue;
-        pool_init(&pool, YYJSON_STREAMING_POOL_SIZE_MIN, d);
+        pool_init(&pool, YYJSON_SW_POOL_SIZE_MIN, d);
         yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out,
                   &(yyjson_sw_opts){ 0, depth, 0 }, &pool.alc));
         for (i = 0; i < depth && ok; i++) ok = yyjson_sw_arr_begin(&sw);
@@ -1728,7 +2229,7 @@ static void test_sw_pool_limit(void) {
     }
 }
 
-// A pool that is wrapped by an allocator is an ordinary allocator, it grows.
+// A pool wrapped in a custom allocator is treated as a growable allocator.
 static void test_sw_pool_wrapped(void) {
     enum { depth = 20000 };
     yyjson_alc pool, alc;
@@ -1753,7 +2254,7 @@ static void test_sw_pool_wrapped(void) {
     free(mem);
 }
 
-// The window is at most the default, also with a pool that is much larger.
+// Default window stays capped at 16 KiB even with a larger pool.
 static void test_sw_pool_win(void) {
     usize raw;
     for (raw = 0; raw < 2; raw++) {
@@ -1784,7 +2285,7 @@ static void test_sw_pool_win(void) {
  * MARK: - Allocator
  *============================================================================*/
 
-// A failed allocation anywhere: an error, or no failure at all.
+// Allocation failure at any point fails cleanly with MEMORY_ALLOCATION.
 static void test_sw_alloc_fail(void) {
     enum { depth = 20000 };
     usize left, fails = 0, i;
@@ -1818,7 +2319,7 @@ static void test_sw_alloc_fail(void) {
     yy_assert(fails > 0);
 }
 
-// The buffer grows to what it needs, and not much more.
+// Output buffer stays within a bounded memory budget for deep documents.
 static void test_sw_alloc_budget(void) {
     enum { depth = 20000 };
     sink_t out = {0};
@@ -1841,69 +2342,367 @@ static void test_sw_alloc_budget(void) {
 
 
 
-#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
-
-
-
 /*==============================================================================
  * MARK: - File
  *============================================================================*/
 
 static void test_sw_fp(void) {
+#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
+    const char *tmp_file_path = "__yyjson_test_sw__.json";
+    const char *expect = SW_DEPTH_OK(2) ? BASIC : NUMS;
     yyjson_sw sw = {0};
     FILE *fp;
     char buf[256];
     usize len;
 
-    // no FILE
+    // NULL handle or FILE
     yy_assert(!yyjson_sw_init_fp(&sw, NULL, NULL, NULL));
     expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
     yyjson_sw_free(&sw);
     yy_assert(!yyjson_sw_init_fp(NULL, stdout, NULL, NULL));
 
-    // the text goes to the current position
-    fp = tmpfile();
+    // writes start at the current file position
+    fp = yy_file_open(tmp_file_path, "w+b");
     yy_assert(fp != NULL);
     yy_assert(fwrite("// ", 1, 3, fp) == 3);
     yy_assert(yyjson_sw_init_fp(&sw, fp,
               &(yyjson_sw_opts){ YYJSON_WRITE_NEWLINE_AT_END, 0, 0 }, NULL));
-    yy_assert(sw_basic(&sw));
+    yy_assert(SW_DEPTH_OK(2) ? sw_basic(&sw) : sw_nums(&sw));
     yy_assert(yyjson_sw_finish(&sw));
-    yy_assert(yyjson_sw_len(&sw) == strlen(BASIC) + 1);
+    yy_assert(yyjson_sw_len(&sw) == strlen(expect) + 1);
     yyjson_sw_free(&sw);
     yy_assert(fflush(fp) == 0 && fseek(fp, 0, SEEK_SET) == 0);
     len = fread(buf, 1, sizeof(buf), fp);
-    yy_assert(len == 3 + strlen(BASIC) + 1);
-    yy_assert(!memcmp(buf, "// ", 3) && !memcmp(buf + 3, BASIC, len - 4));
+    yy_assert(len == 3 + strlen(expect) + 1);
+    yy_assert(!memcmp(buf, "// ", 3) && !memcmp(buf + 3, expect, len - 4));
     yy_assert(buf[len - 1] == '\n');
     fclose(fp);
-
-    // a file that cannot be written
-    {
-#ifdef _WIN32
-        fp = fopen("NUL", "rb");
-#else
-        fp = fopen("/dev/null", "rb");
+    yy_file_delete(tmp_file_path);
 #endif
-        if (fp) {
-            yy_assert(yyjson_sw_init_fp(&sw, fp, NULL, NULL));
-            yy_assert(yyjson_sw_write_null(&sw));
-            yy_assert(!yyjson_sw_finish(&sw));
-            expect_sw_err(&sw, YYJSON_WRITE_ERROR_STREAMING_IO);
-            yyjson_sw_free(&sw);
-            fclose(fp);
+}
+
+
+
+/*==============================================================================
+ * MARK: - Dynamic Memory
+ *============================================================================*/
+
+// Dynamic memory output: init_cap, data/take contracts, growth, pool and OOM.
+static void test_sw_dyn(void) {
+    static const usize caps[] = { 0, 1, 2, 7, 64, 512, 4096 };
+    usize i;
+
+    // data() and take() lifecycle across initial capacities
+    for (i = 0; i < yy_nelems(caps); i++) {
+        yyjson_sw sw = {0};
+        usize len = 99;
+        const char *dat;
+        char *str;
+        yy_assert(yyjson_sw_init_dyn(&sw, caps[i], NULL, NULL));
+        // unavailable before finish, and does not pollute error state
+        yy_assert(yyjson_sw_data(&sw, &len) == NULL && len == 0);
+        len = 99;
+        yy_assert(yyjson_sw_take(&sw, &len) == NULL && len == 0);
+        expect_sw_ok(&sw);
+
+        yy_assert(SW_DEPTH_OK(2) ? sw_basic(&sw) : sw_nums(&sw));
+        yy_assert(yyjson_sw_data(&sw, NULL) == NULL);
+        yy_assert(yyjson_sw_take(&sw, NULL) == NULL);
+        expect_sw_ok(&sw);
+
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat != NULL && len == yyjson_sw_len(&sw));
+        yy_assert(dat[len] == '\0' &&
+                  !strcmp(dat, SW_DEPTH_OK(2) ? BASIC : NUMS));
+        yy_assert(yyjson_sw_data(&sw, NULL) == dat);
+
+        str = yyjson_sw_take(&sw, &len);
+        yy_assert(str == dat && len == strlen(SW_DEPTH_OK(2) ? BASIC : NUMS));
+        yy_assert(str[len] == '\0');
+        // after take: len stays valid, finish stays idempotent, data/take NULL
+        yy_assert(yyjson_sw_len(&sw) == len);
+        expect_sw_ok(&sw);
+        yy_assert(yyjson_sw_finish(&sw));
+        len = 99;
+        yy_assert(yyjson_sw_data(&sw, &len) == NULL && len == 0);
+        len = 99;
+        yy_assert(yyjson_sw_take(&sw, &len) == NULL && len == 0);
+        expect_sw_ok(&sw);
+        // free after take does not free the transferred buffer
+        yyjson_sw_free(&sw);
+        yy_assert(!strcmp(str, SW_DEPTH_OK(2) ? BASIC : NUMS));
+        free(str);
+    }
+
+    // data() works with init_buf, take() returns NULL without setting error
+    {
+        char buf[64];
+        yyjson_sw sw = {0};
+        usize len = 99;
+        const char *dat;
+        yy_assert(yyjson_sw_init_buf(&sw, buf, sizeof(buf), NULL));
+        yy_assert(yyjson_sw_data(&sw, &len) == NULL && len == 0);
+        yy_assert(yyjson_sw_take(&sw, &len) == NULL && len == 0);
+        yy_assert(yyjson_sw_write_str(&sw, "hello"));
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat == buf && len == 7 && !memcmp(dat, "\"hello\"", 8));
+        len = 99;
+        yy_assert(yyjson_sw_take(&sw, &len) == NULL && len == 0);
+        expect_sw_ok(&sw);
+        yy_assert(yyjson_sw_data(&sw, &len) == buf && len == 7);
+        yyjson_sw_free(&sw);
+        len = 99;
+        yy_assert(yyjson_sw_data(&sw, &len) == NULL && len == 0);
+    }
+
+    // callback/fp modes return NULL for data() and take() without setting error
+    {
+        sink_t out = {0};
+        yyjson_sw sw = {0};
+        usize len = 99;
+        yy_assert(yyjson_sw_init_cb(&sw, sink_write, &out, NULL, NULL));
+        yy_assert(yyjson_sw_write_null(&sw) && yyjson_sw_finish(&sw));
+        yy_assert(yyjson_sw_data(&sw, &len) == NULL && len == 0);
+        len = 99;
+        yy_assert(yyjson_sw_take(&sw, &len) == NULL && len == 0);
+        expect_sw_ok(&sw);
+        yyjson_sw_free(&sw);
+        sink_free(&out);
+    }
+
+    // error state returns NULL for data() and take()
+    {
+        yyjson_sw sw = {0};
+        usize len = 99;
+        yy_assert(yyjson_sw_init_dyn(&sw, 0, NULL, NULL));
+        yy_assert(!yyjson_sw_finish(&sw));
+        expect_sw_err(&sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER);
+        yy_assert(yyjson_sw_data(&sw, &len) == NULL && len == 0);
+        len = 99;
+        yy_assert(yyjson_sw_take(&sw, &len) == NULL && len == 0);
+        yyjson_sw_free(&sw);
+    }
+
+    // large raw/string write grows in one shot with a custom allocator
+    {
+        yyjson_sw sw = {0};
+        test_alc ctx;
+        yyjson_alc alc;
+        char *src = (char *)malloc(65536);
+        char *out;
+        usize len = 0;
+        yy_assert(src != NULL);
+        memset(src, 'a', 65536);
+        test_alc_init(&alc, &ctx, NULL, SIZE_MAX, SIZE_MAX);
+        yy_assert(yyjson_sw_init_dyn(&sw, 64, NULL, &alc));
+        yy_assert(yyjson_sw_write_strn(&sw, src, 65536));
+        yy_assert(yyjson_sw_finish(&sw));
+        // initial malloc + single realloc for the 64 KiB body (+ maybe 1 for quote)
+        yy_assert(ctx.calls <= 3);
+        out = yyjson_sw_take(&sw, &len);
+        yy_assert(out != NULL && len == 65538 && out[0] == '"' &&
+                  out[len - 1] == '"' && out[len] == '\0' &&
+                  !memcmp(out + 1, src, 65536));
+        yyjson_sw_free(&sw);
+        alc.free(alc.ctx, out);
+        free(src);
+    }
+
+    // large ASCII string under tight budget succeeds via missing-bytes fallback
+    {
+        yyjson_sw sw = {0};
+        test_alc ctx;
+        yyjson_alc alc;
+        char prefix[507];
+        char *src = (char *)malloc(65536);
+        usize len = 0;
+        const char *dat;
+        yy_assert(src != NULL);
+        memset(prefix, 'p', sizeof(prefix));
+        memset(src, 'a', 65536);
+        test_alc_init(&alc, &ctx, NULL, SIZE_MAX, 70000);
+        yy_assert(yyjson_sw_init_dyn(&sw, 512, NULL, &alc));
+        yy_assert(yyjson_sw_write_strn(&sw, prefix, sizeof(prefix)));
+        yy_assert(yyjson_sw_doc_end(&sw));
+        yy_assert(yyjson_sw_write_strn(&sw, src, 65536));
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat != NULL && len == 510 + 65538 && dat[len] == '\0');
+        yy_assert(!memcmp(dat + 511, src, 65536));
+        yyjson_sw_free(&sw);
+
+        // both strings fit in a 2 KiB buffer without overshooting power-of-2
+        test_alc_init(&alc, &ctx, NULL, SIZE_MAX, 2048);
+        yy_assert(yyjson_sw_init_dyn(&sw, 512, NULL, &alc));
+        yy_assert(yyjson_sw_arr_begin(&sw));
+        yy_assert(yyjson_sw_write_strn(&sw, src, 512));
+        yy_assert(yyjson_sw_write_strn(&sw, src, 600));
+        yy_assert(yyjson_sw_arr_end(&sw));
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat && len == 1119 && dat[len] == '\0');
+        yyjson_sw_free(&sw);
+
+        // allocation fits the string when doubling exceeds the budget
+        test_alc_init(&alc, &ctx, NULL, SIZE_MAX, 800);
+        yy_assert(yyjson_sw_init_dyn(&sw, 512, NULL, &alc));
+        yy_assert(yyjson_sw_write_strn(&sw, src, 600));
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat && len == 602 && !memcmp(dat + 1, src, 600));
+        yyjson_sw_free(&sw);
+
+        // escapes exceed initial estimate and doubling exceeds budget (1.5x retry)
+        for (i = 7; i < 65536; i += 8) src[i] = '\n';
+        test_alc_init(&alc, &ctx, NULL, SIZE_MAX, 131072);
+        yy_assert(yyjson_sw_init_dyn(&sw, 512, NULL, &alc));
+        yy_assert(yyjson_sw_write_strn(&sw, src, 65536));
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat && len == 73730 && dat[len] == '\0');
+        yy_assert(ctx.calls < 16);
+        yyjson_sw_free(&sw);
+        free(src);
+    }
+
+    // reserve space for the colon when growing for a long key
+    {
+        yyjson_sw sw;
+        test_alc ctx;
+        yyjson_alc alc;
+        char key[1040], val[63];
+        const char *dat;
+        usize len;
+        memset(key, 'k', sizeof(key));
+        memset(val, 'x', sizeof(val));
+        test_alc_init(&alc, &ctx, NULL, SIZE_MAX, 1200);
+        yy_assert(yyjson_sw_init_dyn(&sw, 512, NULL, &alc));
+        yy_assert(yyjson_sw_obj_begin(&sw));
+        yy_assert(yyjson_sw_write_keyn(&sw, key, sizeof(key)));
+        yy_assert(yyjson_sw_write_strn(&sw, val, sizeof(val)));
+        yy_assert(yyjson_sw_obj_end(&sw));
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat && len == 1110 && dat[len] == '\0');
+        yy_assert(!memcmp(dat + 2, key, sizeof(key)));
+        yy_assert(!memcmp(dat + 5 + sizeof(key), val, sizeof(val)));
+        yyjson_sw_free(&sw);
+    }
+
+    // small strings that fit do not trigger unnecessary realloc
+    {
+        yyjson_sw sw = {0};
+        test_alc ctx;
+        yyjson_alc alc;
+        usize k;
+        test_alc_init(&alc, &ctx, NULL, 1, SIZE_MAX);
+        yy_assert(yyjson_sw_init_dyn(&sw, 256, NULL, &alc));
+        for (k = 0; k < 24; k++) {
+            yy_assert(yyjson_sw_write_str(&sw, "hello\n"));
+            yy_assert(yyjson_sw_doc_end(&sw));
+        }
+        yy_assert(yyjson_sw_finish(&sw));
+        yy_assert(ctx.calls == 1);
+        yy_assert(yyjson_sw_len(&sw) == 240);
+        yyjson_sw_free(&sw);
+    }
+
+    // fixed pool with init_dyn: works up to capacity, reports BUFFER_LIMIT when full
+    {
+        pool_t pool;
+        yyjson_sw sw = {0};
+        usize len = 0;
+        const char *dat;
+        char *taken;
+        pool_init(&pool, 256, 0);
+        yy_assert(yyjson_sw_init_dyn(&sw, 0, NULL, &pool.alc));
+        yy_assert(yyjson_sw_arr_begin(&sw));
+        yy_assert(yyjson_sw_write_str(&sw, "ok"));
+        yy_assert(yyjson_sw_arr_end(&sw));
+        yy_assert(yyjson_sw_finish(&sw));
+        dat = yyjson_sw_data(&sw, &len);
+        yy_assert(dat != NULL && len == 6 && !memcmp(dat, "[\"ok\"]", 7));
+        taken = yyjson_sw_take(&sw, &len);
+        yy_assert(taken == dat && len == 6);
+        yyjson_sw_free(&sw);
+        pool.alc.free(pool.alc.ctx, taken);
+        pool_free(&pool);
+
+        // overflow pool fails cleanly with BUFFER_LIMIT
+        pool_init(&pool, 256, 0);
+        yy_assert(yyjson_sw_init_dyn(&sw, 0, NULL, &pool.alc));
+        yy_assert(yyjson_sw_arr_begin(&sw));
+        {
+            char big[512];
+            memset(big, 'x', sizeof(big));
+            yy_assert(!yyjson_sw_write_strn(&sw, big, sizeof(big)));
+        }
+        expect_sw_err(&sw, YYJSON_WRITE_ERROR_BUFFER_LIMIT);
+        yy_assert(yyjson_sw_data(&sw, NULL) == NULL);
+        yy_assert(yyjson_sw_take(&sw, NULL) == NULL);
+        yyjson_sw_free(&sw);
+        pool_free(&pool);
+    }
+
+    // OOM at init and during growth fails cleanly with MEMORY_ALLOCATION
+    {
+        enum { depth = 500 };
+        usize left, fails = 0;
+        bool done = false;
+        if (SW_DEPTH_OK(depth)) {
+            for (left = 0; !done; left++) {
+                yyjson_sw sw = {0};
+                test_alc ctx;
+                yyjson_alc alc;
+                bool ok;
+                test_alc_init(&alc, &ctx, NULL, left, SIZE_MAX);
+                ok = yyjson_sw_init_dyn(&sw, 1, NULL, &alc);
+                if (ok) {
+                    usize d;
+                    for (d = 0; d < depth && ok; d++) {
+                        ok = yyjson_sw_arr_begin(&sw);
+                    }
+                    ok = ok && yyjson_sw_write_str(&sw, "deep");
+                    for (d = 0; d < depth && ok; d++) {
+                        ok = yyjson_sw_arr_end(&sw);
+                    }
+                    ok = ok && yyjson_sw_finish(&sw);
+                }
+                if (!ok) {
+                    expect_sw_err(&sw, YYJSON_WRITE_ERROR_MEMORY_ALLOCATION);
+                    yy_assert(yyjson_sw_data(&sw, NULL) == NULL);
+                    yy_assert(yyjson_sw_take(&sw, NULL) == NULL);
+                    fails++;
+                } else {
+                    usize len = 0;
+                    const char *dat = yyjson_sw_data(&sw, &len);
+                    yy_assert(dat != NULL && len == depth * 2 + 6);
+                    yy_assert(dat[0] == '[' && dat[len - 1] == ']' &&
+                              dat[len] == '\0');
+                    done = true;
+                }
+                yyjson_sw_free(&sw);
+                yy_assert(left < 50);
+            }
+            yy_assert(fails > 0);
         }
     }
 }
 
-#endif /* !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE */
 
 
+/*==============================================================================
+ * MARK: - Entry
+ *============================================================================*/
 
 yy_test_case(test_json_sw) {
     test_sw_init();
     test_sw_reuse();
+    test_sw_dyn();
     test_sw_values();
+    test_sw_obj_write();
     test_sw_root();
     test_sw_raw();
     test_sw_flags();
@@ -1922,6 +2721,7 @@ yy_test_case(test_json_sw) {
     test_sw_fit();
     test_sw_flush();
     test_sw_long();
+    test_sw_late_escape();
     test_sw_win_size();
     test_sw_options();
     test_sw_io();
@@ -1932,9 +2732,7 @@ yy_test_case(test_json_sw) {
     test_sw_pool_win();
     test_sw_alloc_fail();
     test_sw_alloc_budget();
-#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
     test_sw_fp();
-#endif
 }
 
 #else

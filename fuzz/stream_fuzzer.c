@@ -89,8 +89,8 @@ static bool fuzz_open(yyjson_sr *sr, fuzz_mode mode, fuzz_feed *feed,
     feed->pos = 0;
     feed->chunk = mode == MODE_CB_1 ? 1 : mode == MODE_CB_7 ? 7 :
                   mode == MODE_CB_TIGHT ? 3 : 64;
-    return yyjson_sr_init_cb(sr, fuzz_read, NULL, feed, &opts,
-                              tight ? &alc : NULL);
+    return yyjson_sr_init_cb(sr, fuzz_read, feed, &opts,
+                             tight ? &alc : NULL);
 }
 
 /* Copy the document without recursion. Check writer errors after the read. */
@@ -187,16 +187,17 @@ static void test_mode(fuzz_mode mode, const uint8_t *dat, size_t len,
     yyjson_sw sw = {0};
     bool dom_ok = dom_root != NULL, sr_ok, sw_ok;
 
-    /* odd modes write to a callback, the others to memory */
-    if (mode & 1) {
+    /* rotate writer modes across buf, callback, and dynamic memory */
+    if (mode % 3 == 1) {
         sw_ok = yyjson_sw_init_cb(&sw, fuzz_write, &sink, NULL, NULL);
+    } else if (mode % 3 == 2) {
+        sw_ok = yyjson_sw_init_dyn(&sw, mode == 2 ? 7 : 0, NULL, NULL);
     } else {
-        sw_ok = yyjson_sw_init_mem(&sw, g_output, sizeof(g_output), NULL);
+        sw_ok = yyjson_sw_init_buf(&sw, g_output, sizeof(g_output), NULL);
     }
     sr_ok = fuzz_open(&sr, mode, &feed, dat, len);
     sr_ok = sr_ok && fuzz_copy(&sr, &sw) && yyjson_sr_finish(&sr);
     sw_ok = sw_ok && yyjson_sw_finish(&sw);
-    if (!(mode & 1)) sink.len = (size_t)yyjson_sw_len(&sw);
     fuzz_intact(mode, dat, len);
 
     if (sr_ok != dom_ok && !(dom_ok && fuzz_is_read_limit(&sr, mode))) abort();
@@ -205,7 +206,19 @@ static void test_mode(fuzz_mode mode, const uint8_t *dat, size_t len,
         if (!sw_ok) {
             if (!fuzz_is_write_limit(&sw)) abort();
         } else {
-            yyjson_doc *doc = yyjson_read((char *)g_output, sink.len, 0);
+            const char *out_ptr = (const char *)g_output;
+            size_t out_len = sink.len;
+            char *taken = NULL;
+            if (mode % 3 == 2) {
+                taken = yyjson_sw_take(&sw, &out_len);
+                if (!taken) abort();
+                out_ptr = taken;
+            } else if (mode % 3 == 0) {
+                out_ptr = yyjson_sw_data(&sw, &out_len);
+                if (!out_ptr) abort();
+            }
+            yyjson_doc *doc = yyjson_read(out_ptr, out_len, 0);
+            free(taken);
             if (!doc) abort();
             if (!yyjson_equals(dom_root, yyjson_doc_get_root(doc))) abort();
             yyjson_doc_free(doc);

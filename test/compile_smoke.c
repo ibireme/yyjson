@@ -84,6 +84,66 @@ static int test_write(void) {
     return 0;
 }
 
+static int test_sr(void) {
+    const char *json = "{\"str\":\"Harry\",\"fp\":0.5,\"arr\":[42,-42,null]}";
+    yyjson_sr sr;
+    yyjson_sv str;
+    yy_assert(yyjson_sr_init_mem(&sr, (char *)(void *)json, strlen(json),
+                                 NULL, &smoke_alc));
+    yy_assert(yyjson_sr_obj_begin(&sr));
+    str = yyjson_sr_obj_read_str(&sr, "str");
+    yy_assert(yyjson_sv_equals_str(str, "Harry"));
+    yy_assert(yyjson_sr_obj_read_real(&sr, "fp") == 0.5);
+    yy_assert(yyjson_sr_obj_find(&sr, "arr"));
+    yy_assert(yyjson_sr_arr_begin(&sr));
+    yy_assert(yyjson_sr_arr_next(&sr) && yyjson_sr_read_sint(&sr) == 42);
+    yy_assert(yyjson_sr_arr_next(&sr) && yyjson_sr_read_sint(&sr) == -42);
+    yy_assert(yyjson_sr_arr_next(&sr) && yyjson_sr_read_null(&sr));
+    yy_assert(!yyjson_sr_arr_next(&sr));
+    yy_assert(yyjson_sr_arr_end(&sr));
+    yy_assert(yyjson_sr_obj_end(&sr));
+    yy_assert(yyjson_sr_finish(&sr));
+    yyjson_sr_free(&sr);
+    return 0;
+}
+
+static int sw_write_sample(yyjson_sw *sw) {
+    yy_assert(yyjson_sw_obj_begin(sw));
+    yy_assert(yyjson_sw_obj_write_str(sw, "str", "Harry"));
+    yy_assert(yyjson_sw_obj_write_real(sw, "fp", 0.5));
+    yy_assert(yyjson_sw_write_key(sw, "arr"));
+    yy_assert(yyjson_sw_arr_begin(sw));
+    yy_assert(yyjson_sw_write_sint(sw, 42));
+    yy_assert(yyjson_sw_write_sint(sw, -42));
+    yy_assert(yyjson_sw_write_null(sw));
+    yy_assert(yyjson_sw_arr_end(sw));
+    yy_assert(yyjson_sw_obj_end(sw));
+    yy_assert(yyjson_sw_finish(sw));
+    return 0;
+}
+
+static int test_sw(void) {
+    const char *json = "{\"str\":\"Harry\",\"fp\":0.5,\"arr\":[42,-42,null]}";
+    char out[128];
+    char *dyn;
+    size_t len;
+    yyjson_sw sw;
+    yy_assert(yyjson_sw_init_buf(&sw, out, sizeof(out), NULL));
+    if (sw_write_sample(&sw)) return 1;
+    yy_assert(yyjson_sw_data(&sw, &len) == out && len == strlen(json));
+    yy_assert(yyjson_sw_len(&sw) == len);
+    yy_assert(str_eq(out, json));
+    yyjson_sw_free(&sw);
+
+    yy_assert(yyjson_sw_init_dyn(&sw, 0, NULL, &smoke_alc));
+    if (sw_write_sample(&sw)) return 1;
+    dyn = yyjson_sw_take(&sw, &len);
+    yy_assert(dyn != NULL && len == strlen(json) && str_eq(dyn, json));
+    smoke_alc.free(smoke_alc.ctx, dyn);
+    yyjson_sw_free(&sw);
+    return 0;
+}
+
 int main(void) {
 #if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
     printf("yyjson %s smoke test...\n", YYJSON_VERSION_STRING);
@@ -92,6 +152,8 @@ int main(void) {
     yyjson_alc_pool_init(&smoke_alc, smoke_buf, sizeof(smoke_buf));
     if (test_read()) return 1;
     if (test_write()) return 1;
+    if (test_sr()) return 1;
+    if (test_sw()) return 1;
 
 #if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
     printf("All smoke tests passed\n");

@@ -546,7 +546,8 @@ endif()
 
 # ------------------------------------------------------------------------------
 # Fuzzing
-if (YYJSON_BUILD_FUZZER)
+if (YYJSON_BUILD_FUZZER AND NOT YYJSON_DISABLE_READER
+                        AND NOT YYJSON_DISABLE_WRITER)
     if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
         enable_testing()
         file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzzer.dict"
@@ -558,16 +559,18 @@ if (YYJSON_BUILD_FUZZER)
         target_compile_options(yyjson PRIVATE ${COMPILE_FLAGS})
         target_link_libraries(yyjson INTERFACE ${COMPILE_FLAGS})
 
-        set(YYJSON_FUZZERS
-            fuzzer
-            stream_fuzzer
-            patch_fuzzer
-            merge_patch_fuzzer
-        )
+        set(YYJSON_FUZZERS fuzzer)
+        if(NOT YYJSON_DISABLE_STREAMING)
+            list(APPEND YYJSON_FUZZERS stream_fuzzer)
+        endif()
+        if(NOT YYJSON_DISABLE_UTILS)
+            list(APPEND YYJSON_FUZZERS patch_fuzzer merge_patch_fuzzer)
+        endif()
         foreach(FUZZ_NAME ${YYJSON_FUZZERS})
             set(FUZZ_CORPUS "${CMAKE_CURRENT_BINARY_DIR}/corpus_${FUZZ_NAME}")
             file(COPY ${YYJSON_FILES} DESTINATION "${FUZZ_CORPUS}")
             add_executable(${FUZZ_NAME} "fuzz/${FUZZ_NAME}.c")
+            target_compile_options(${FUZZ_NAME} PRIVATE ${COMPILE_FLAGS})
             target_link_libraries(${FUZZ_NAME} yyjson)
             add_test(NAME test_${FUZZ_NAME}
                 COMMAND ${CMAKE_CURRENT_BINARY_DIR}/${FUZZ_NAME}
