@@ -3337,6 +3337,82 @@ static void test_ptr_ctx(void) {
         yyjson_mut_doc_free(doc);
         yyjson_doc_free(idoc);
     }
+
+    // ---------------------------------
+    // object context replace/remove with duplicate keys
+    test_ctx_op((ptr_data){
+        .op = PTR_OP_REPLACE,
+        .src = "{\"a\":1,\"b\":2,\"a\":3}",
+        .ptr = "/a",
+        .val = "9",
+        .dst = "{\"a\":9,\"b\":2}",
+        .ctn = "{\"a\":9,\"b\":2}",
+        .pre = "\"b\"",
+        .old = "1",
+    });
+    test_ctx_op((ptr_data){
+        .op = PTR_OP_REMOVE,
+        .src = "{\"a\":1,\"b\":2,\"a\":3}",
+        .ptr = "/a",
+        .dst = "{\"b\":2}",
+        .ctn = "{\"b\":2}",
+        .old = "1",
+    });
+    test_ctx_op((ptr_data){
+        .op = PTR_OP_REPLACE,
+        .src = "{\"a\":1,\"a\":2}",
+        .ptr = "/a",
+        .val = "9",
+        .dst = "{\"a\":9}",
+        .ctn = "{\"a\":9}",
+        .pre = "\"a\"",
+        .old = "1",
+    });
+    test_ctx_op((ptr_data){
+        .op = PTR_OP_REMOVE,
+        .src = "{\"a\":1,\"a\":2}",
+        .ptr = "/a",
+        .dst = "{}",
+        .ctn = "{}",
+        .old = "1",
+    });
+    {
+        const char *json = "{\"a\":1,\"b\":2,\"a\":3}";
+        yyjson_doc *idoc = yyjson_read(json, strlen(json), 0);
+        yyjson_mut_doc *doc = yyjson_doc_mut_copy(idoc, NULL);
+        yyjson_ptr_ctx ctx;
+
+        yy_assert(yyjson_mut_doc_ptr_getx(doc, "/a", 2, &ctx, NULL));
+        yy_assert(yyjson_ptr_ctx_replace(&ctx, yyjson_mut_int(doc, 9)));
+        assert_mut_doc_eq(doc, "{\"a\":9,\"b\":2}");
+        yy_assert(yyjson_mut_get_int(ctx.old) == 1);
+        yy_assert(yyjson_ptr_ctx_remove(&ctx));
+        assert_mut_doc_eq(doc, "{\"b\":2}");
+        yy_assert(yyjson_mut_get_int(ctx.old) == 9);
+
+        yyjson_mut_doc_free(doc);
+        yyjson_doc_free(idoc);
+    }
+    {
+        const char *json = "{\"a\":1,\"b\":2,\"c\":4}";
+        yyjson_doc *idoc = yyjson_read(json, strlen(json), 0);
+        yyjson_mut_doc *doc = yyjson_doc_mut_copy(idoc, NULL);
+        yyjson_ptr_ctx ctx;
+
+        yy_assert(yyjson_mut_doc_ptr_getx(doc, "/b", 2, &ctx, NULL));
+        yy_assert(yyjson_ptr_ctx_append(&ctx, yyjson_mut_str(doc, "a"),
+                                        yyjson_mut_int(doc, 3)));
+        assert_mut_doc_eq(doc, "{\"a\":1,\"b\":2,\"a\":3,\"c\":4}");
+        yy_assert(yyjson_ptr_ctx_replace(&ctx, yyjson_mut_int(doc, 9)));
+        assert_mut_doc_eq(doc, "{\"a\":9,\"b\":2,\"c\":4}");
+        yy_assert(yyjson_mut_get_int(ctx.old) == 1);
+        yy_assert(yyjson_ptr_ctx_remove(&ctx));
+        assert_mut_doc_eq(doc, "{\"b\":2,\"c\":4}");
+        yy_assert(yyjson_mut_get_int(ctx.old) == 9);
+
+        yyjson_mut_doc_free(doc);
+        yyjson_doc_free(idoc);
+    }
 }
 
 static void test_ptr_get_type(void) {

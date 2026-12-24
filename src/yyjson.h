@@ -8275,14 +8275,36 @@ yyjson_api_inline bool yyjson_ptr_ctx_replace(yyjson_ptr_ctx *ctx,
     if (!ctx || !ctx->ctn || !ctx->pre || !val) return false;
     ctn = ctx->ctn;
     if (yyjson_mut_is_obj(ctn)) {
+        yyjson_mut_obj_iter iter;
+        yyjson_mut_val *first_key = NULL, *first_pre = NULL, *iter_key;
+        const char *key_str;
+        size_t key_len;
         pre_key = ctx->pre;
         pre_val = pre_key->next;
         cur_key = pre_val->next;
-        cur_val = cur_key->next;
-        /* replace current value */
-        cur_key->next = val;
-        val->next = cur_val->next;
-        ctx->old = cur_val;
+        key_str = cur_key->uni.str;
+        key_len = unsafe_yyjson_get_len(cur_key);
+        yyjson_mut_obj_iter_init(ctn, &iter);
+        while ((iter_key = yyjson_mut_obj_iter_next(&iter)) != NULL) {
+            if (unsafe_yyjson_equals_strn(iter_key, key_str, key_len)) {
+                if (!first_key) {
+                    first_key = iter_key;
+                    first_pre = iter.pre;
+                    cur_val = iter_key->next;
+                    val->next = cur_val->next;
+                    iter_key->next = val;
+                    ctx->old = cur_val;
+                } else {
+                    yyjson_mut_obj_iter_remove(&iter);
+                }
+            }
+        }
+        /* Removing a duplicate tail invalidates first_pre when head matches. */
+        if (first_key) {
+            ctx->pre = ((yyjson_mut_val *)ctn->uni.ptr)->next->next == first_key
+                ? (yyjson_mut_val *)ctn->uni.ptr
+                : first_pre;
+        }
     } else {
         pre_val = ctx->pre;
         cur_val = pre_val->next;
@@ -8310,12 +8332,12 @@ yyjson_api_inline bool yyjson_ptr_ctx_remove(yyjson_ptr_ctx *ctx) {
         pre_key = ctx->pre;
         pre_val = pre_key->next;
         cur_key = pre_val->next;
-        cur_val = cur_key->next;
-        /* remove current key-value */
-        pre_val->next = cur_val->next;
-        if (ctn->uni.ptr == cur_key) ctn->uni.ptr = pre_key;
+        cur_val = unsafe_yyjson_mut_obj_remove(ctn, cur_key->uni.str,
+                                               unsafe_yyjson_get_len(cur_key));
+        if (unsafe_yyjson_get_len(ctn) == 0) ctn->uni.ptr = NULL;
         ctx->pre = NULL;
         ctx->old = cur_val;
+        return true;
     } else {
         pre_val = ctx->pre;
         cur_val = pre_val->next;
