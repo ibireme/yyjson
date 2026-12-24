@@ -11603,12 +11603,128 @@ yyjson_mut_val *yyjson_mut_patch(yyjson_mut_doc *doc,
  * MARK: - JSON Merge-Patch API (RFC 7386) (Public)
  *============================================================================*/
 
+
+/* Hash index over object keys for merge patch.
+   yyjson_obj_getn() is a linear scan, so merging two large objects with
+   a lookup per key is quadratic. For large objects, build an open
+   addressing index of first occurrence per key (matching getn semantics)
+   and answer lookups from it. The per-index seed is derived from heap
+   addresses so collision sets cannot be precomputed offline for a
+   crafted document. Allocation failure falls back to linear scans. */
+typedef struct yyjson_merge_entry {
+    const yyjson_val *key;
+    const void *val;
+    usize hash;
+} yyjson_merge_entry;
+
+typedef struct yyjson_merge_index {
+    yyjson_merge_entry *entries;
+    usize mask;
+    usize seed;
+} yyjson_merge_index;
+
+static_inline usize merge_key_hash(const char *str, usize len, usize seed) {
+    usize hash = seed ^ (len + (usize)0x9E3779B9u);
+    usize i;
+    for (i = 0; i < len; i++) {
+        hash ^= (usize)(u8)str[i];
+        hash *= (usize)0x01000193u; hash ^= hash << 7;
+    }
+    hash ^= hash >> 16;
+    hash *= (usize)0x85EBCA6Bu;
+    hash ^= hash >> 13;
+    return hash ? hash : 1;
+}
+
+static_inline void merge_index_insert(yyjson_merge_index *idx,
+                                      const yyjson_val *key,
+                                      const void *val) {
+    usize hash = merge_key_hash(key->uni.str,
+                                unsafe_yyjson_get_len(key), idx->seed);
+    usize pos = hash & idx->mask;
+    while (idx->entries[pos].key) {
+        if (idx->entries[pos].hash == hash &&
+            unsafe_yyjson_equals_strn(idx->entries[pos].key, key->uni.str,
+                                      unsafe_yyjson_get_len(key))) {
+            return; /* first occurrence wins, like yyjson_obj_getn() */
+        }
+        pos = (pos + 1) & idx->mask;
+    }
+    idx->entries[pos].key = key;
+    idx->entries[pos].val = val;
+    idx->entries[pos].hash = hash;
+}
+
+static_inline const void *merge_index_get(const yyjson_merge_index *idx,
+                                          const char *str, usize len) {
+    usize hash = merge_key_hash(str, len, idx->seed);
+    usize pos = hash & idx->mask;
+    while (idx->entries[pos].key) {
+        if (idx->entries[pos].hash == hash &&
+            unsafe_yyjson_equals_strn(idx->entries[pos].key, str, len)) {
+            return idx->entries[pos].val;
+        }
+        pos = (pos + 1) & idx->mask;
+    }
+    return NULL;
+}
+
+static_inline bool merge_index_build(yyjson_merge_index *idx,
+                                     yyjson_mut_doc *doc,
+                                     const void *obj, bool is_mut,
+                                     usize len) {
+    usize cap = 64;
+    idx->entries = NULL;
+    idx->mask = 0;
+    while (cap < len * 2) {
+        if (unlikely(cap > USIZE_MAX / 2)) return false;
+        cap <<= 1;
+    }
+    if (unlikely(cap > USIZE_MAX / sizeof(yyjson_merge_entry))) return false;
+    idx->entries = (yyjson_merge_entry *)doc->alc.malloc(
+        doc->alc.ctx, cap * sizeof(yyjson_merge_entry));
+    if (unlikely(!idx->entries)) return false;
+    memset(idx->entries, 0, cap * sizeof(yyjson_merge_entry));
+    idx->mask = cap - 1;
+    idx->seed = (usize)(void *)doc ^ (usize)obj ^
+                ((usize)(void *)idx << 1) ^ len;
+    if (is_mut) {
+        const yyjson_mut_val *key, *val;
+        usize i, max;
+        yyjson_mut_obj_foreach(constcast(yyjson_mut_val *)obj, i, max,
+                               key, val) {
+            merge_index_insert(idx, (const yyjson_val *)(const void *)key,
+                               val);
+        }
+    } else {
+        const yyjson_val *key, *val;
+        usize i, max;
+        yyjson_obj_foreach((const yyjson_val *)obj, i, max, key, val) {
+            merge_index_insert(idx, key, val);
+        }
+    }
+    return true;
+}
+
+static_inline void merge_index_free(yyjson_merge_index *idx,
+                                    yyjson_mut_doc *doc) {
+    if (idx->entries) doc->alc.free(doc->alc.ctx, idx->entries);
+    idx->entries = NULL;
+}
+
+static_inline bool merge_index_worth(usize orig_len, usize patch_len) {
+    return orig_len >= 32 && patch_len >= 32 &&
+           orig_len > 8192 / patch_len;
+}
+
 yyjson_mut_val *yyjson_merge_patch(yyjson_mut_doc *doc,
                                    const yyjson_val *orig,
                                    const yyjson_val *patch) {
     usize idx, max;
     yyjson_val *key, *orig_val, *patch_val, local_orig;
     yyjson_mut_val *builder, *mut_key, *mut_val, *merged_val;
+    yyjson_merge_index patch_idx, orig_idx;
+    bool use_idx = false;
 
     if (unlikely(!yyjson_is_obj(patch))) {
         return yyjson_val_mut_copy(doc, patch);
@@ -11624,16 +11740,37 @@ yyjson_mut_val *yyjson_merge_patch(yyjson_mut_doc *doc,
         orig = &local_orig;
     }
 
+    /* Index large objects so per-key lookups are not quadratic. */
+    memset(&patch_idx, 0, sizeof(patch_idx));
+    memset(&orig_idx, 0, sizeof(orig_idx));
+    if (orig != &local_orig &&
+        merge_index_worth(yyjson_obj_size(orig), yyjson_obj_size(patch))) {
+        use_idx = merge_index_build(&patch_idx, doc, patch, false,
+                                    yyjson_obj_size(patch)) &&
+                  merge_index_build(&orig_idx, doc, orig, false,
+                                    yyjson_obj_size(orig));
+        if (!use_idx) {
+            merge_index_free(&patch_idx, doc);
+            merge_index_free(&orig_idx, doc);
+        }
+    }
+
     /* If orig is contributing, copy any items not modified by the patch */
     if (orig != &local_orig) {
         yyjson_obj_foreach(orig, idx, max, key, orig_val) {
-            patch_val = yyjson_obj_getn(patch,
-                                        unsafe_yyjson_get_str(key),
-                                        unsafe_yyjson_get_len(key));
+            patch_val = use_idx ?
+                constcast(yyjson_val *)merge_index_get(&patch_idx,
+                                              unsafe_yyjson_get_str(key),
+                                              unsafe_yyjson_get_len(key)) :
+                yyjson_obj_getn(patch, unsafe_yyjson_get_str(key),
+                                unsafe_yyjson_get_len(key));
             if (!patch_val) {
                 mut_key = yyjson_val_mut_copy(doc, key);
                 mut_val = yyjson_val_mut_copy(doc, orig_val);
-                if (!yyjson_mut_obj_add(builder, mut_key, mut_val)) return NULL;
+                if (!yyjson_mut_obj_add(builder, mut_key, mut_val)) {
+                    builder = NULL;
+                    goto done;
+                }
             }
         }
     }
@@ -11645,13 +11782,22 @@ yyjson_mut_val *yyjson_merge_patch(yyjson_mut_doc *doc,
             continue;
         }
         mut_key = yyjson_val_mut_copy(doc, key);
-        orig_val = yyjson_obj_getn(orig,
-                                   unsafe_yyjson_get_str(key),
-                                   unsafe_yyjson_get_len(key));
+        orig_val = use_idx ?
+            constcast(yyjson_val *)merge_index_get(&orig_idx,
+                                          unsafe_yyjson_get_str(key),
+                                          unsafe_yyjson_get_len(key)) :
+            yyjson_obj_getn(orig, unsafe_yyjson_get_str(key),
+                            unsafe_yyjson_get_len(key));
         merged_val = yyjson_merge_patch(doc, orig_val, patch_val);
-        if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) return NULL;
+        if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) {
+            builder = NULL;
+            goto done;
+        }
     }
 
+done:
+    merge_index_free(&patch_idx, doc);
+    merge_index_free(&orig_idx, doc);
     return builder;
 }
 
@@ -11661,6 +11807,8 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
     usize idx, max;
     yyjson_mut_val *key, *orig_val, *patch_val, local_orig;
     yyjson_mut_val *builder, *mut_key, *mut_val, *merged_val;
+    yyjson_merge_index patch_idx, orig_idx;
+    bool use_idx = false;
 
     if (unlikely(!yyjson_mut_is_obj(patch))) {
         return yyjson_mut_val_mut_copy(doc, patch);
@@ -11676,16 +11824,38 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
         orig = &local_orig;
     }
 
+    /* Index large objects so per-key lookups are not quadratic. */
+    memset(&patch_idx, 0, sizeof(patch_idx));
+    memset(&orig_idx, 0, sizeof(orig_idx));
+    if (orig != &local_orig &&
+        merge_index_worth(yyjson_mut_obj_size(orig),
+                          yyjson_mut_obj_size(patch))) {
+        use_idx = merge_index_build(&patch_idx, doc, patch, true,
+                                    yyjson_mut_obj_size(patch)) &&
+                  merge_index_build(&orig_idx, doc, orig, true,
+                                    yyjson_mut_obj_size(orig));
+        if (!use_idx) {
+            merge_index_free(&patch_idx, doc);
+            merge_index_free(&orig_idx, doc);
+        }
+    }
+
     /* If orig is contributing, copy any items not modified by the patch */
     if (orig != &local_orig) {
         yyjson_mut_obj_foreach(orig, idx, max, key, orig_val) {
-            patch_val = yyjson_mut_obj_getn(patch,
-                                            unsafe_yyjson_get_str(key),
-                                            unsafe_yyjson_get_len(key));
+            patch_val = use_idx ?
+                constcast(yyjson_mut_val *)merge_index_get(
+                    &patch_idx, unsafe_yyjson_get_str(key),
+                    unsafe_yyjson_get_len(key)) :
+                yyjson_mut_obj_getn(patch, unsafe_yyjson_get_str(key),
+                                    unsafe_yyjson_get_len(key));
             if (!patch_val) {
                 mut_key = yyjson_mut_val_mut_copy(doc, key);
                 mut_val = yyjson_mut_val_mut_copy(doc, orig_val);
-                if (!yyjson_mut_obj_add(builder, mut_key, mut_val)) return NULL;
+                if (!yyjson_mut_obj_add(builder, mut_key, mut_val)) {
+                    builder = NULL;
+                    goto done;
+                }
             }
         }
     }
@@ -11697,13 +11867,22 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
             continue;
         }
         mut_key = yyjson_mut_val_mut_copy(doc, key);
-        orig_val = yyjson_mut_obj_getn(orig,
-                                       unsafe_yyjson_get_str(key),
-                                       unsafe_yyjson_get_len(key));
+        orig_val = use_idx ?
+            constcast(yyjson_mut_val *)merge_index_get(
+                &orig_idx, unsafe_yyjson_get_str(key),
+                unsafe_yyjson_get_len(key)) :
+            yyjson_mut_obj_getn(orig, unsafe_yyjson_get_str(key),
+                                unsafe_yyjson_get_len(key));
         merged_val = yyjson_mut_merge_patch(doc, orig_val, patch_val);
-        if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) return NULL;
+        if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) {
+            builder = NULL;
+            goto done;
+        }
     }
 
+done:
+    merge_index_free(&patch_idx, doc);
+    merge_index_free(&orig_idx, doc);
     return builder;
 }
 
