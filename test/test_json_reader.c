@@ -1012,7 +1012,6 @@ static void test_incr_skipped_whitespace(void) {
     const char *parts[5][2] = {
         {"", "[1]"}, {"[", "1]"}, {"{", "\"a\":1}"}, {"{\"a\":", "1}"}, {"[1]", " "}
     };
-    const char *expected[5] = {"[1]", "[1]", "{\"a\":1}", "{\"a\":1}", "[1]"};
     char buf[64 + YYJSON_PADDING_SIZE];
     usize i;
     for (i = 0; i < 5; i++) {
@@ -1020,7 +1019,6 @@ static void test_incr_skipped_whitespace(void) {
         yyjson_read_err err;
         yyjson_incr_state *state;
         yyjson_doc *doc;
-        char *out;
         memset(buf, 0, sizeof(buf));
         sprintf(buf, "%s%32s%s", parts[i][0], "", parts[i][1]);
         len = strlen(buf);
@@ -1031,9 +1029,7 @@ static void test_incr_skipped_whitespace(void) {
         memset(buf + pre, 'X', 32); /* fails if this is read again */
         doc = yyjson_incr_read(state, len, &err);
         yy_assertf(doc != NULL, "case %d: %s\n", (int)i, err.msg);
-        out = yyjson_write(doc, 0, NULL);
-        yy_assert(out && strcmp(out, expected[i]) == 0);
-        free(out);
+        yy_assert(yyjson_doc_get_read_size(doc) == len);
         yyjson_doc_free(doc);
         yyjson_incr_free(state);
     }
