@@ -797,6 +797,51 @@ static void test_incr_root_number_truncation(void) {
     free(buf);
 }
 
+/* A number cut off at a chunk boundary must not be rejected just because its
+   prefix is out of range: "1000...0" (400 zeros) overflows a double on its own,
+   but "1000...0e-300" is a valid 1e100. Every split point must give the same
+   result as a full read, also for numbers longer than 1024 bytes and after
+   long leading whitespace. */
+static void test_incr_truncated_long_number(void) {
+    const char *fmts[5] = {"[%se-300]", "{\"a\":%se-300}", "%se-300",
+                           "[%se-1000]", "[%*s%se-300]"};
+    char digits[1102];
+    char json[2400];
+    usize f, len, split;
+    digits[0] = '1';
+    for (f = 0; f < 5; f++) {
+        memset(digits + 1, '0', f == 3 ? 1100 : 400);
+        digits[f == 3 ? 1101 : 401] = '\0';
+        if (f == 4) snprintf(json, sizeof(json), fmts[f], 1100, "", digits);
+        else snprintf(json, sizeof(json), fmts[f], digits);
+        len = strlen(json);
+        for (split = 1; split < len; split++) {
+            char *buf = malloc(len);
+            yyjson_incr_state *state;
+            yyjson_doc *doc;
+            yyjson_val *num;
+            yyjson_read_err err;
+            memcpy(buf, json, len);
+            state = yyjson_incr_new(buf, len, 0, NULL);
+            yy_assert(state != NULL);
+            doc = yyjson_incr_read(state, split, &err);
+            if (!doc) {
+                yy_assertf(err.code == YYJSON_READ_ERROR_MORE,
+                           "split %d: %s\n", (int)split, err.msg);
+                doc = yyjson_incr_read(state, len, &err);
+            }
+            yy_assertf(doc != NULL, "split %d: %s\n", (int)split, err.msg);
+            num = yyjson_doc_get_root(doc);
+            if (f == 0 || f >= 3) num = yyjson_arr_get(num, 0);
+            if (f == 1) num = yyjson_obj_get(num, "a");
+            yy_assert(yyjson_get_real(num) == 1e100);
+            yyjson_doc_free(doc);
+            yyjson_incr_free(state);
+            free(buf);
+        }
+    }
+}
+
 static void test_incr_insitu_end_byte(void) {
     yyjson_read_err err;
     yyjson_incr_state *state;
@@ -1010,6 +1055,7 @@ static void test_json_incremental(void) {
     test_incr_split_utf8();
     test_incr_raw_number_terminator();
     test_incr_root_number_truncation();
+    test_incr_truncated_long_number();
     test_incr_insitu_end_byte();
     test_incr_trailing_content();
     char *dat = create_json(3, 10);
