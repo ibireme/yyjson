@@ -366,7 +366,11 @@ uint32_t yyjson_version(void) {
 
 /* Macros used to provide inline information for compiler. */
 #undef  static_inline
-#define static_inline   static yyjson_inline
+#if defined(__wasm__) && !defined(__OPTIMIZE__) /* wasm local variable limit */
+#   define static_inline static
+#else
+#   define static_inline static yyjson_inline
+#endif
 #undef  static_noinline
 #define static_noinline static yyjson_noinline
 
@@ -2247,7 +2251,8 @@ static_inline void u128_mul_add(u64 a, u64 b, u64 c, u64 *hi, u64 *lo) {
 #if YYJSON_MSC_VER >= 1400
 #define snprintf_num(buf, len, fmt, dig, val) \
     sprintf_s((char *)buf, len, fmt, dig, val)
-#elif defined(snprintf) || (YYJSON_STDC_VER >= 199901L)
+#elif defined(snprintf) || \
+    (YYJSON_STDC_VER >= 199901L) || (YYJSON_CPP_VER >= 201103L)
 #define snprintf_num(buf, len, fmt, dig, val) \
     snprintf((char *)buf, len, fmt, dig, val)
 #else
@@ -8675,7 +8680,8 @@ static_noinline u8 *write_fp_reformat(u8 *buf, int len,
 
 /** Write a double number (requires 40 bytes buffer). */
 static_noinline u8 *write_f64_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
-#if defined(DBL_DECIMAL_DIG) && DBL_DECIMAL_DIG < F64_DEC_DIG
+#if defined(DBL_DECIMAL_DIG) && (DBL_DECIMAL_DIG > 0) && \
+    (DBL_DECIMAL_DIG < F64_DEC_DIG)
     int dig = DBL_DECIMAL_DIG;
 #else
     int dig = F64_DEC_DIG;
@@ -8687,7 +8693,8 @@ static_noinline u8 *write_f64_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
 
 /** Write a double number (requires 40 bytes buffer). */
 static_noinline u8 *write_f32_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
-#if defined(FLT_DECIMAL_DIG) && FLT_DECIMAL_DIG < F32_DEC_DIG
+#if defined(FLT_DECIMAL_DIG) && (FLT_DECIMAL_DIG > 0) && \
+    (FLT_DECIMAL_DIG < F32_DEC_DIG)
     int dig = FLT_DECIMAL_DIG;
 #else
     int dig = F32_DEC_DIG;
@@ -9181,7 +9188,7 @@ static_inline u8 *write_str_body(u8 *cur, bool esc, bool inv,
     const u8 *src = *str;
     const u8 *end = src + str_len;
     const u8 *ascii_end;
-    const bool no_slash = !enc_table['/'];
+    const bool no_slash = !enc_table[(u8)'/'];
 
 copy_ascii:
     ascii_end = end;

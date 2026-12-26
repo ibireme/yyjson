@@ -163,22 +163,13 @@ elseif (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|Intel")
 
 endif()
 
-include(CheckIncludeFile)
-check_include_file(stdint.h YYJSON_HAS_STDINT_H)
-check_include_file(stdbool.h YYJSON_HAS_STDBOOL_H)
-
 
 
 # ------------------------------------------------------------------------------
 # Build & Install
 
-if (BUILD_SHARED_LIBS)
-    if (WIN32)
-        target_compile_definitions(yyjson PUBLIC $<BUILD_INTERFACE:YYJSON_EXPORTS>)
-        if (YYJSON_INSTALL)
-            target_compile_definitions(yyjson PUBLIC $<INSTALL_INTERFACE:YYJSON_IMPORTS>)
-        endif()
-    endif()
+if (WIN32 AND BUILD_SHARED_LIBS)
+    target_compile_definitions(yyjson PRIVATE YYJSON_EXPORTS INTERFACE YYJSON_IMPORTS)
 endif()
 
 if (YYJSON_INSTALL)
@@ -290,7 +281,7 @@ if (YYJSON_BUILD_TESTS)
         file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/test/data" DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
 
         # Add dependency
-        add_library(yyjson_test_utils
+        add_library(yyjson_test_utils STATIC
             test/util/yy_test_utils.c
             test/util/goo_double_conv.c
         )

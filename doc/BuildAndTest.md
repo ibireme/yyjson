@@ -94,21 +94,17 @@ add_subdirectory(vendor/yyjson)
 target_link_libraries(your_target PRIVATE yyjson)
 ```
 
-If your CMake version is higher than 3.11, you can use the following code to let CMake automatically download it:
+With CMake 3.14 or later, you can use `FetchContent` to download yyjson.
 ```cmake
 include(FetchContent)
 
-# Let CMake download yyjson
+set(YYJSON_INSTALL OFF) # Skip yyjson's install rules
 FetchContent_Declare(
     yyjson
     GIT_REPOSITORY https://github.com/ibireme/yyjson.git
     GIT_TAG master # master, or version number, e.g. 0.6.0
 )
-FetchContent_GetProperties(yyjson)
-if (NOT yyjson_POPULATED)
-  FetchContent_Populate(yyjson)
-  add_subdirectory(${yyjson_SOURCE_DIR} ${yyjson_BINARY_DIR} EXCLUDE_FROM_ALL)
-endif()
+FetchContent_MakeAvailable(yyjson)
 
 # Link yyjson to your target
 target_link_libraries(your_target PRIVATE yyjson)
