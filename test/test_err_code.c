@@ -396,6 +396,72 @@ static void test_read_err_code(void) {
     yy_assert(err.code == YYJSON_READ_ERROR_JSON_STRUCTURE);
     yy_assert(err.pos == strlen(str) - 16);
 
+#if !YYJSON_DISABLE_NON_STANDARD
+    // Trailing comma followed by comments containing commas (minify & pretty)
+    {
+        const struct {
+            const char *json;
+            usize comma_pos;
+            yyjson_read_flag flg;
+        } trailing_comment_cases[] = {
+            { "[1, /* , */ ]", 2, YYJSON_READ_ALLOW_COMMENTS },
+            { "[\n  1, /* , */ ]", 5, YYJSON_READ_ALLOW_COMMENTS },
+            { "[1,\n// ,\n]", 2, YYJSON_READ_ALLOW_COMMENTS },
+            { "[\n  1,\n// ,\n]", 5, YYJSON_READ_ALLOW_COMMENTS },
+            { "[1, /* a */ /* , */ ]", 2, YYJSON_READ_ALLOW_COMMENTS },
+            { "{\"a\":1, /* , */ }", 6, YYJSON_READ_ALLOW_COMMENTS },
+            { "{\n  \"a\": 1, /* , */ }", 10, YYJSON_READ_ALLOW_COMMENTS },
+            { "{\"a\":1,\n// ,\n}", 6, YYJSON_READ_ALLOW_COMMENTS },
+            { "{\n  \"a\": 1,\n// ,\n}", 10, YYJSON_READ_ALLOW_COMMENTS },
+            { "[1,\xC2\xA0/* , */ ]", 2,
+              YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_EXT_WHITESPACE },
+            { "{\n  \"a\": 1,\xC2\xA0/* , */ }", 10,
+              YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_EXT_WHITESPACE },
+        };
+        for (usize i = 0; i < yy_nelems(trailing_comment_cases); i++) {
+            str = trailing_comment_cases[i].json;
+            memset(&err, -1, sizeof(err));
+            yy_assert(!yyjson_read_opts((char *)str, strlen(str),
+                                        trailing_comment_cases[i].flg,
+                                        NULL, &err));
+            yy_assert(err.code == YYJSON_READ_ERROR_JSON_STRUCTURE);
+            yy_assert(err.pos == trailing_comment_cases[i].comma_pos);
+
+            // Allowing trailing commas should accept the same inputs.
+            memset(&err, -1, sizeof(err));
+            yyjson_doc *doc = yyjson_read_opts(
+                (char *)str, strlen(str),
+                trailing_comment_cases[i].flg | YYJSON_READ_ALLOW_TRAILING_COMMAS,
+                NULL, &err);
+            yy_assert(doc != NULL);
+            yy_assert(err.code == YYJSON_READ_SUCCESS);
+            yyjson_doc_free(doc);
+        }
+
+        // Empty containers and valid elements after comments with ',' remain valid.
+        const char *valid_comment_cases[] = {
+            "[ /* , */ ]",
+            "[\n  /* , */ ]",
+            "{ /* , */ }",
+            "{\n  /* , */ }",
+            "[1, /* , */ 2]",
+            "[\n  1, /* , */ 2]",
+            "{\"a\":1, /* , */ \"b\":2}",
+            "{\n  \"a\": 1, /* , */ \"b\": 2}",
+        };
+        for (usize i = 0; i < yy_nelems(valid_comment_cases); i++) {
+            str = valid_comment_cases[i];
+            memset(&err, -1, sizeof(err));
+            yyjson_doc *doc = yyjson_read_opts(
+                (char *)str, strlen(str),
+                YYJSON_READ_ALLOW_COMMENTS, NULL, &err);
+            yy_assert(doc != NULL);
+            yy_assert(err.code == YYJSON_READ_SUCCESS);
+            yyjson_doc_free(doc);
+        }
+    }
+#endif
+
 
 
     // -------------------------------------------------------------------------
