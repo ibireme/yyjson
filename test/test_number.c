@@ -1252,7 +1252,7 @@ static void test_read_flags(void) {
                     yy_assert(end != num_str);
                 }
             }
-            {   /// minity format read
+            {   /// minified format read
                 usize buf_len = num_len + 2;
                 char *buf = calloc(1, buf_len + 1);
                 buf[0] = '[';

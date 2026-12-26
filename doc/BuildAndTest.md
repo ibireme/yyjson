@@ -34,19 +34,20 @@ If the version is out of date, please [create an issue or pull request](https://
 
 ## Use CMake to build the library
 
-Clone the repository and create build directory:
+Clone the repository and create a build directory:
 ```shell
 git clone https://github.com/ibireme/yyjson.git
+cd yyjson
 cmake -E make_directory build; cd build
 ```
 
-Build static library:
+Build a static library:
 ```shell
 cmake ..
 cmake --build .
 ```
 
-Build shared library:
+Build a shared library:
 ```shell
 cmake .. -DBUILD_SHARED_LIBS=ON
 cmake --build .
@@ -104,7 +105,7 @@ FetchContent_Declare(
     GIT_TAG master # master, or version number, e.g. 0.6.0
 )
 FetchContent_GetProperties(yyjson)
-if(NOT yyjson_POPULATED)
+if (NOT yyjson_POPULATED)
   FetchContent_Populate(yyjson)
   add_subdirectory(${yyjson_SOURCE_DIR} ${yyjson_BINARY_DIR} EXCLUDE_FROM_ALL)
 endif()
@@ -114,7 +115,7 @@ target_link_libraries(your_target PRIVATE yyjson)
 ```
 
 
-## Use CMake to generate project
+## Use CMake to generate a project
 If you want to build or debug yyjson with another compiler or IDE, try these commands:
 ```shell
 cmake -E make_directory build; cd build
@@ -146,8 +147,8 @@ cmake .. -G Xcode -DYYJSON_BUILD_TESTS=ON
 ## Use CMake to generate documentation
 
 This project uses [doxygen](https://www.doxygen.nl/) to generate the documentation.
-Make sure `doxygen` is installed on your system before proceeding,
-it's best to use the version specified in `doc/Doxyfile.in`.
+Make sure `doxygen` is installed on your system before proceeding.
+It's best to use the version specified in `doc/doxygen/Doxyfile.in`.
 
 
 To build the documentation:
@@ -173,7 +174,7 @@ cmake --build .
 ctest --output-on-failure
 ```
 
-Build and run tests with [valgrind](https://valgrind.org/) memory checker, (make sure you have `valgrind` installed before proceeding):
+Build and run tests with [valgrind](https://valgrind.org/) memory checker (make sure you have `valgrind` installed before proceeding):
 ```shell
 cmake -E make_directory build; cd build
 cmake .. -DYYJSON_BUILD_TESTS=ON -DYYJSON_ENABLE_VALGRIND=ON

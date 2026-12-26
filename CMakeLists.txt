@@ -11,7 +11,7 @@ set(YYJSON_SOVERSION 0)
 # ------------------------------------------------------------------------------
 # Build Type
 if (CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    if(NOT CMAKE_BUILD_TYPE)
+    if (NOT CMAKE_BUILD_TYPE)
         message(STATUS "No build type selected, default to: Release")
         set(CMAKE_BUILD_TYPE Release)
     endif()
@@ -46,7 +46,7 @@ option(YYJSON_DISABLE_UTILS "Disable JSON Pointer, JSON Patch, JSON Merge Patch"
 option(YYJSON_DISABLE_FAST_FP_CONV "Disable custom floating-point number conversion" OFF)
 option(YYJSON_DISABLE_NON_STANDARD "Disable non-standard JSON support" OFF)
 option(YYJSON_DISABLE_UTF8_VALIDATION "Disable UTF-8 validation" OFF)
-option(YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS "Disable unaligned memory access explicit" OFF)
+option(YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS "Disable unaligned memory access" OFF)
 option(YYJSON_FREESTANDING "Build without libc (freestanding)" OFF)
 option(YYJSON_READER_DEPTH_LIMIT "Set a depth limit for reading nested objects/arrays, 0 means no limit" 0)
 option(YYJSON_WRITER_DEPTH_LIMIT "Set a depth limit for writing nested objects/arrays, 0 means no limit" 0)
@@ -58,43 +58,43 @@ add_library(yyjson src/yyjson.h src/yyjson.c)
 target_include_directories(yyjson PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 set_target_properties(yyjson PROPERTIES VERSION ${PROJECT_VERSION} SOVERSION ${YYJSON_SOVERSION})
 
-if(YYJSON_DISABLE_READER)
+if (YYJSON_DISABLE_READER)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_READER)
 endif()
-if(YYJSON_DISABLE_WRITER)
+if (YYJSON_DISABLE_WRITER)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_WRITER)
 endif()
-if(YYJSON_DISABLE_INCR_READER)
+if (YYJSON_DISABLE_INCR_READER)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_INCR_READER)
 endif()
-if(YYJSON_DISABLE_STREAMING)
+if (YYJSON_DISABLE_STREAMING)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_STREAMING)
 endif()
-if(YYJSON_DISABLE_FILE)
+if (YYJSON_DISABLE_FILE)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_FILE)
 endif()
-if(YYJSON_DISABLE_UTILS)
+if (YYJSON_DISABLE_UTILS)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_UTILS)
 endif()
-if(YYJSON_DISABLE_FAST_FP_CONV)
+if (YYJSON_DISABLE_FAST_FP_CONV)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_FAST_FP_CONV)
 endif()
-if(YYJSON_DISABLE_NON_STANDARD)
+if (YYJSON_DISABLE_NON_STANDARD)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_NON_STANDARD)
 endif()
-if(YYJSON_DISABLE_UTF8_VALIDATION)
+if (YYJSON_DISABLE_UTF8_VALIDATION)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_UTF8_VALIDATION)
 endif()
-if(YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS)
+if (YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS)
     target_compile_definitions(yyjson PUBLIC YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS)
 endif()
-if(YYJSON_FREESTANDING)
+if (YYJSON_FREESTANDING)
     target_compile_definitions(yyjson PUBLIC YYJSON_FREESTANDING)
 endif()
-if(YYJSON_READER_DEPTH_LIMIT GREATER 0)
+if (YYJSON_READER_DEPTH_LIMIT GREATER 0)
     target_compile_definitions(yyjson PUBLIC YYJSON_READER_DEPTH_LIMIT=${YYJSON_READER_DEPTH_LIMIT})
 endif()
-if(YYJSON_WRITER_DEPTH_LIMIT GREATER 0)
+if (YYJSON_WRITER_DEPTH_LIMIT GREATER 0)
     target_compile_definitions(yyjson PUBLIC YYJSON_WRITER_DEPTH_LIMIT=${YYJSON_WRITER_DEPTH_LIMIT})
 endif()
 
@@ -105,19 +105,19 @@ endif()
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 # Enable C++ for tests
-if(YYJSON_BUILD_TESTS)
+if (YYJSON_BUILD_TESTS)
     include(CheckLanguage)
     check_language(CXX)
-    if(CMAKE_CXX_COMPILER)
+    if (CMAKE_CXX_COMPILER)
         enable_language(CXX)
     endif()
 endif()
 
-if(XCODE)
+if (XCODE)
     # Flag string for Xcode property
     include(XcodeProperty)
     set(YYJSON_FLAGS "-Wall -Wextra -Werror -pedantic -pedantic-errors")
-    if(YYJSON_ENABLE_FASTMATH)
+    if (YYJSON_ENABLE_FASTMATH)
         set(YYJSON_FLAGS "${YYJSON_FLAGS} -ffast-math")
     endif()
 
@@ -132,31 +132,31 @@ if(XCODE)
     set_xcode_property(yyjson OTHER_CFLAGS[variant=RelWithDebInfo] ${YYJSON_FLAGS})
     set_xcode_property(yyjson OTHER_CFLAGS[variant=Release] ${YYJSON_FLAGS})
 
-elseif(MSVC)
+elseif (MSVC)
     # Flag list for MSVC
     set(YYJSON_FLAGS "/utf-8")
-    if(YYJSON_ENABLE_FASTMATH)
+    if (YYJSON_ENABLE_FASTMATH)
         list(APPEND YYJSON_FLAGS "/fp:fast")
     endif()
 
     target_compile_options(yyjson PRIVATE $<$<C_COMPILER_ID:MSVC>:${YYJSON_FLAGS}>)
-    if(CMAKE_CXX_COMPILER)
+    if (CMAKE_CXX_COMPILER)
         target_compile_options(yyjson PRIVATE $<$<CXX_COMPILER_ID:MSVC>:${YYJSON_FLAGS}>)
     endif()
 
-elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|Intel")
+elseif (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang|Intel")
     # Flag list for GCC like compilers
     set(YYJSON_FLAGS)
-    if(YYJSON_ENABLE_FASTMATH)
+    if (YYJSON_ENABLE_FASTMATH)
         list(APPEND YYJSON_FLAGS "-ffast-math")
     endif()
 
     target_compile_options(yyjson PRIVATE $<$<COMPILE_LANGUAGE:C>:${YYJSON_FLAGS}>)
-    if(CMAKE_CXX_COMPILER)
+    if (CMAKE_CXX_COMPILER)
         target_compile_options(yyjson PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${YYJSON_FLAGS}>)
     endif()
 
-    if(YYJSON_FORCE_32_BIT)
+    if (YYJSON_FORCE_32_BIT)
         set(CMAKE_C_FLAGS -m32)
         set(CMAKE_CXX_FLAGS -m32)
     endif()
@@ -172,8 +172,8 @@ check_include_file(stdbool.h YYJSON_HAS_STDBOOL_H)
 # ------------------------------------------------------------------------------
 # Build & Install
 
-if(BUILD_SHARED_LIBS)
-    if(WIN32)
+if (BUILD_SHARED_LIBS)
+    if (WIN32)
         target_compile_definitions(yyjson PUBLIC $<BUILD_INTERFACE:YYJSON_EXPORTS>)
         if (YYJSON_INSTALL)
             target_compile_definitions(yyjson PUBLIC $<INSTALL_INTERFACE:YYJSON_IMPORTS>)
@@ -204,10 +204,10 @@ endif()
 
 # ------------------------------------------------------------------------------
 # Testing
-if(YYJSON_BUILD_TESTS)
+if (YYJSON_BUILD_TESTS)
     enable_testing()
 
-    if(XCODE)
+    if (XCODE)
         # Config XCTest
         find_package(XCTest REQUIRED)
         set(CMAKE_XCODE_ATTRIBUTE_CODE_SIGNING_ALLOWED "NO")
@@ -216,7 +216,7 @@ if(YYJSON_BUILD_TESTS)
         set(YYJSON_TEST_DATA ${CMAKE_CURRENT_SOURCE_DIR}/test/data)
 
         # CMake 4.0+ requires CMAKE_OSX_SYSROOT to be set manually
-        if(NOT CMAKE_OSX_SYSROOT OR CMAKE_OSX_SYSROOT STREQUAL "")
+        if (NOT CMAKE_OSX_SYSROOT OR CMAKE_OSX_SYSROOT STREQUAL "")
             execute_process(
                 COMMAND xcrun --sdk macosx --show-sdk-path
                 OUTPUT_VARIABLE MACOSX_SYSROOT
@@ -297,7 +297,7 @@ if(YYJSON_BUILD_TESTS)
         target_include_directories(yyjson_test_utils PUBLIC test/util)
         target_compile_definitions(yyjson_test_utils PUBLIC
             YYJSON_TEST_DATA_PATH="${CMAKE_CURRENT_BINARY_DIR}")
-        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
             target_compile_options(yyjson_test_utils PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=c99>)
         endif()
 
@@ -310,16 +310,16 @@ if(YYJSON_BUILD_TESTS)
             add_executable(${SRC_NAME} ${SRC_FILE})
             target_link_libraries(${SRC_NAME} PRIVATE yyjson yyjson_test_utils)
 
-            if(MSVC)
+            if (MSVC)
                 target_compile_options(${SRC_NAME} PRIVATE $<$<C_COMPILER_ID:MSVC>:/utf-8>)
                 target_compile_options(${SRC_NAME} PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
             endif()
 
-            if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+            if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
                 target_compile_options(${SRC_NAME} PRIVATE $<$<COMPILE_LANGUAGE:C>:-std=c99>)
             endif()
 
-            if(MEMORYCHECK_COMMAND)
+            if (MEMORYCHECK_COMMAND)
                 add_test(NAME ${SRC_NAME}
                          COMMAND "${MEMORYCHECK_COMMAND}" ${MEMORYCHECK_COMMAND_OPTIONS} "${CMAKE_CURRENT_BINARY_DIR}/${SRC_NAME}")
             else()
@@ -331,9 +331,9 @@ if(YYJSON_BUILD_TESTS)
         endforeach()
 
         # Add code coverage and sanitize
-        if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
             if (YYJSON_ENABLE_COVERAGE)
-                if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+                if (CMAKE_C_COMPILER_ID MATCHES "Clang")
                     set(COVERAGE_FLAGS -fprofile-instr-generate -fcoverage-mapping)
                 else()
                     set(COVERAGE_FLAGS --coverage)
@@ -395,7 +395,7 @@ if(YYJSON_BUILD_TESTS)
 
 
     # Test compatibility
-    if(MSVC)
+    if (MSVC)
         add_executable(test_compile_ansi_c test/compile_ansi.c)
         target_include_directories(test_compile_ansi_c PRIVATE src)
         add_executable(test_compile_ansi_cpp test/compile_ansi.cpp)
@@ -414,7 +414,7 @@ if(YYJSON_BUILD_TESTS)
         add_test(test_compile_ansi_cpp test_compile_ansi_cpp)
         message(STATUS "Add test: test_compile_ansi_cpp")
 
-    elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    elseif (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
 
         # Compiler flag check
         include(CheckCCompilerFlag)
@@ -439,7 +439,7 @@ if(YYJSON_BUILD_TESTS)
             -Wpointer-arith
         )
         # Extra flags supported by different compilers
-        if(CMAKE_C_COMPILER_ID MATCHES "GNU")
+        if (CMAKE_C_COMPILER_ID MATCHES "GNU")
             set(YYJSON_EXTRA_FLAGS
                 -Wmissing-prototypes    # C only
                 -Wstrict-prototypes     # C only
@@ -485,13 +485,13 @@ if(YYJSON_BUILD_TESTS)
             string(REGEX REPLACE "[-.+/:=]" "_" flag_name "${flag}")
 
             check_c_compiler_flag(${flag} COMPILER_SUPPORT_C_FLAG${flag_name})
-            if(COMPILER_SUPPORT_C_FLAG${flag_name})
+            if (COMPILER_SUPPORT_C_FLAG${flag_name})
                 list(APPEND YYJSON_STRICT_C_FLAGS ${flag})
             endif()
 
-            if(CMAKE_CXX_COMPILER)
+            if (CMAKE_CXX_COMPILER)
                 check_cxx_compiler_flag(${flag} COMPILER_SUPPORT_CXX_FLAG${flag_name})
-                if(COMPILER_SUPPORT_CXX_FLAG${flag_name})
+                if (COMPILER_SUPPORT_CXX_FLAG${flag_name})
                     list(APPEND YYJSON_STRICT_CXX_FLAGS ${flag})
                 endif()
             endif()
@@ -500,7 +500,7 @@ if(YYJSON_BUILD_TESTS)
 
         # Check ANSI C
         check_c_compiler_flag("-ansi" COMPILER_SUPPORTS_ANSI_C)
-        if(COMPILER_SUPPORTS_ANSI_C)
+        if (COMPILER_SUPPORTS_ANSI_C)
             add_executable(test_compile_ansi_c test/compile_ansi.c)
             target_include_directories(test_compile_ansi_c PRIVATE src)
             target_compile_options(test_compile_ansi_c PRIVATE
@@ -509,18 +509,18 @@ if(YYJSON_BUILD_TESTS)
 
         # Check modern C
         check_c_compiler_flag("-std=c11" COMPILER_SUPPORTS_C11)
-        if(COMPILER_SUPPORTS_C11)
+        if (COMPILER_SUPPORTS_C11)
             add_executable(test_compile_c11 test/compile_ansi.c)
             target_include_directories(test_compile_c11 PRIVATE src)
             target_compile_options(test_compile_c11 PRIVATE
                 $<$<COMPILE_LANGUAGE:C>:-std=c11 ${YYJSON_STRICT_C_FLAGS}>)
         endif()
 
-        if(CMAKE_CXX_COMPILER)
+        if (CMAKE_CXX_COMPILER)
 
             # Check ANSI C++
             check_cxx_compiler_flag("-ansi" COMPILER_SUPPORTS_ANSI_CXX)
-            if(COMPILER_SUPPORTS_ANSI_CXX)
+            if (COMPILER_SUPPORTS_ANSI_CXX)
                 add_executable(test_compile_ansi_cxx test/compile_ansi.cpp)
                 target_include_directories(test_compile_ansi_cxx PRIVATE src)
                 target_compile_options(test_compile_ansi_cxx PRIVATE
@@ -529,7 +529,7 @@ if(YYJSON_BUILD_TESTS)
 
             # Check modern C++
             check_cxx_compiler_flag("-std=c++17" COMPILER_SUPPORTS_CXX17)
-            if(COMPILER_SUPPORTS_CXX17)
+            if (COMPILER_SUPPORTS_CXX17)
                 add_executable(test_compile_cxx17 test/compile_ansi.cpp)
                 target_include_directories(test_compile_cxx17 PRIVATE src)
                 target_compile_options(test_compile_cxx17 PRIVATE
@@ -548,7 +548,7 @@ endif()
 # Fuzzing
 if (YYJSON_BUILD_FUZZER AND NOT YYJSON_DISABLE_READER
                         AND NOT YYJSON_DISABLE_WRITER)
-    if(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+    if (CMAKE_C_COMPILER_ID STREQUAL "Clang")
         enable_testing()
         file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/fuzz/fuzzer.dict"
              DESTINATION "${CMAKE_CURRENT_BINARY_DIR}")
@@ -560,10 +560,10 @@ if (YYJSON_BUILD_FUZZER AND NOT YYJSON_DISABLE_READER
         target_link_libraries(yyjson INTERFACE ${COMPILE_FLAGS})
 
         set(YYJSON_FUZZERS fuzzer)
-        if(NOT YYJSON_DISABLE_STREAMING)
+        if (NOT YYJSON_DISABLE_STREAMING)
             list(APPEND YYJSON_FUZZERS stream_fuzzer)
         endif()
-        if(NOT YYJSON_DISABLE_UTILS)
+        if (NOT YYJSON_DISABLE_UTILS)
             list(APPEND YYJSON_FUZZERS patch_fuzzer merge_patch_fuzzer)
         endif()
         foreach(FUZZ_NAME ${YYJSON_FUZZERS})
@@ -587,17 +587,17 @@ endif()
 
 # ------------------------------------------------------------------------------
 # Miscellaneous
-if(YYJSON_BUILD_MISC)
+if (YYJSON_BUILD_MISC)
     # jsoninfo
     add_executable(jsoninfo "misc/jsoninfo.c")
     target_link_libraries(jsoninfo PRIVATE yyjson)
-    if(XCODE)
+    if (XCODE)
         set_default_xcode_property(jsoninfo)
     endif()
 
     # make tables
     add_executable(make_tables "misc/make_tables.c")
-    if(XCODE)
+    if (XCODE)
         set_default_xcode_property(make_tables)
     endif()
 endif()
@@ -606,9 +606,9 @@ endif()
 
 # ------------------------------------------------------------------------------
 # Doxygen
-if(YYJSON_BUILD_DOC)
+if (YYJSON_BUILD_DOC)
     find_package(Doxygen)
-    if(DOXYGEN_FOUND)
+    if (DOXYGEN_FOUND)
         message(STATUS "Doxygen found")
 
         set(DOXYGEN_IN "${CMAKE_CURRENT_SOURCE_DIR}/doc/doxygen/Doxyfile.in")

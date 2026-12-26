@@ -20,7 +20,7 @@ A high performance JSON library written in ANSI C.
 - **Developer-Friendly**: easy integration with just one `.h` and one `.c` file.
 
 # Limitations
-- An array or object is stored as a [data structure](https://ibireme.github.io/yyjson/doc/doxygen/html/data-structures.html) such as linked list, which makes accessing elements by index or key slower than using an iterator.
+- An array or object is stored as a [data structure](https://ibireme.github.io/yyjson/doc/doxygen/html/data-structures.html) such as a linked list, which makes accessing elements by index or key slower than using an iterator.
 - Duplicate keys are allowed in an object, and the order of the keys is preserved.
 - JSON parsing results are immutable, requiring a mutable copy for modification.
 
@@ -75,7 +75,7 @@ More benchmark reports with interactive charts (last updated 2020-12-12)
     * high instruction level parallelism
     * excellent branch predictor
     * low penalty for misaligned memory access
-* A modern compiler with good optimizer (e.g. clang)
+* A modern compiler with a good optimizer (e.g. clang)
 
 
 # Sample Code

@@ -2692,8 +2692,7 @@ static void *dyn_malloc(void *ctx_ptr, usize size) {
     }
 }
 
-static void *dyn_realloc(void *ctx_ptr, void *ptr,
-                          usize old_size, usize size) {
+static void *dyn_realloc(void *ctx_ptr, void *ptr, usize old_size, usize size) {
     /* assert(size != 0) */
     const yyjson_alc def = YYJSON_DEFAULT_ALC;
     dyn_ctx *ctx = (dyn_ctx *)ctx_ptr;
@@ -3223,8 +3222,7 @@ static_inline bool unsafe_yyjson_num_equals_numeric(const void *lhs,
 static_inline bool unsafe_yyjson_str_equals(const void *lhs, const void *rhs) {
     usize len = unsafe_yyjson_get_len(lhs);
     if (len != unsafe_yyjson_get_len(rhs)) return false;
-    return !memcmp(unsafe_yyjson_get_str(lhs),
-                   unsafe_yyjson_get_str(rhs), len);
+    return !memcmp(unsafe_yyjson_get_str(lhs), unsafe_yyjson_get_str(rhs), len);
 }
 
 bool unsafe_yyjson_equals(const yyjson_val *lhs, const yyjson_val *rhs) {
@@ -3570,7 +3568,7 @@ static_noinline bool read_num_raw(u8 **ptr, u8 **pre, yyjson_read_flag flg,
         if (!char_is_fp(*cur)) {
             if (has_allow(EXT_NUMBER) && char_to_lower(*cur) == 'x') { /* hex */
                 if (!char_is_hex(*++cur)) return_err(cur, "invalid hex number");
-                while(char_is_hex(*cur)) cur++;
+                while (char_is_hex(*cur)) cur++;
             }
             return_raw();
         }
@@ -3623,7 +3621,7 @@ static_noinline bool read_num_hex(u8 **ptr, u8 **pre, yyjson_read_flag flg,
     while (*cur == '0' && char_is_hex(cur[1])) cur++;
 
     /* read hex */
-    for(; i < 16; i++) {
+    for (; i < 16; i++) {
         u8 c = hex_conv_table[cur[i]];
         if (c == 0xF0) break;
         sig <<= 4;
@@ -3679,7 +3677,7 @@ static_noinline bool skip_trivia(u8 **ptr, u8 *eof, yyjson_read_flag flg) {
         u8 *loop_begin = cur;
 
         /* skip standard whitespace */
-        while(char_is_space(*cur)) cur++;
+        while (char_is_space(*cur)) cur++;
 
         /* skip extended whitespace */
         if (has_allow(EXT_WHITESPACE)) {
@@ -3761,7 +3759,7 @@ static bool is_truncated_utf8(const u8 *cur, const u8 *eof) {
 
 /**
  Check truncated string.
- Returns true if `cur` match `str` but is truncated.
+ Returns true if `cur` matches `str` but is truncated.
  The `str` should be lowercase ASCII letters.
  */
 static bool is_truncated_str(u8 *cur, u8 *eof, const char *str,
@@ -3867,8 +3865,7 @@ static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
             return true;
         }
     }
-    if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER &&
-        has_allow(BOM)) {
+    if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER && has_allow(BOM)) {
         /* truncated UTF-8 BOM */
         usize len = (usize)(eof - cur);
         if (cur == hdr && len < 3 && !memcmp(hdr, "\xEF\xBB\xBF", len)) {
@@ -4524,8 +4521,8 @@ digi_finish:
          value of `hi2` is 0xFFFFFFFFFFFFFFFE, so `hi2` will not overflow.
 
          `lo` + `hi2` may also get a carry bit and may affect `hi`, but only
-         the highest significant 53 bits of `hi` is needed. If there is a 0
-         in the lower bits of `hi`, then all the following bits can be dropped.
+         the highest 53 bits of `hi` are needed. If there is a 0 in the lower
+         bits of `hi`, then all the following bits can be dropped.
 
          To convert the result to IEEE-754 double number, we need to perform
          correct rounding:
@@ -4555,10 +4552,10 @@ digi_finish:
          The `hi` is in range [0x4000000000000000, 0xFFFFFFFFFFFFFFFE],
          To get normalized value, `hi` should be shifted to the left by 0 or 1.
 
-         The highest significant 53 bits is used by IEEE-754 double number,
-         and the bit 54 is used to detect rounding direction.
+         The highest 53 bits are used for the IEEE-754 double,
+         and bit 54 is used to detect the rounding direction.
 
-         The lowest (64 - 54 - 1) bits is used to check whether it contains 0.
+         The lowest (64 - 54 - 1) bits are checked for a 0.
          */
         bits = hi & (((u64)1 << (64 - 54 - 1)) - 1);
         if (bits - 1 < (((u64)1 << (64 - 54 - 1)) - 2)) {
@@ -5804,8 +5801,7 @@ arr_val_begin:
         while (char_is_space(*++cur));
         goto arr_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val_incr();
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto arr_val_end;
@@ -5979,8 +5975,7 @@ obj_val_begin:
         while (char_is_space(*++cur));
         goto obj_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val++;
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto obj_val_end;
@@ -6248,8 +6243,7 @@ arr_val_begin:
         while (char_is_space(*++cur));
         goto arr_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val_incr();
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto arr_val_end;
@@ -6445,8 +6439,7 @@ obj_val_begin:
         while (char_is_space(*++cur));
         goto obj_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val++;
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto obj_val_end;
@@ -8212,8 +8205,7 @@ static_inline u8 *write_inf_or_nan(u8 *buf, yyjson_write_flag flg,
  2. Keep the decimal point to indicate that the number is floating-point.
  3. Remove positive sign in the exponent part.
  */
-static_noinline u8 *write_f32_raw(u8 *buf, u64 raw_f64,
-                                  yyjson_write_flag flg) {
+static_noinline u8 *write_f32_raw(u8 *buf, u64 raw_f64, yyjson_write_flag flg) {
     u32 sig_bin, sig_dec, sig_raw;
     i32 exp_bin, exp_dec, sig_len, dot_ofs;
     u32 exp_raw, raw;
@@ -8610,7 +8602,7 @@ static_noinline u8 *write_f64_raw_fixed(u8 *buf, u64 raw, yyjson_write_flag flg,
 #else /* FP_WRITER */
 
 static_noinline u8 *write_fp_reformat(u8 *buf, int len,
-                                    yyjson_write_flag flg, bool fixed) {
+                                      yyjson_write_flag flg, bool fixed) {
     u8 *cur = buf;
     if (unlikely(len < 1 || len >= FP_BUF_LEN)) return NULL;
     cur += (*cur == '-');
@@ -9196,8 +9188,7 @@ copy_ascii:
     if (lim && (usize)(lim - cur) < (usize)(end - src)) {
         ascii_end = src + (lim - cur);
     }
-#define expr_jump(i) \
-    if (unlikely(enc_table[src[i]])) goto stop_char_##i;
+#define expr_jump(i) if (unlikely(enc_table[src[i]])) goto stop_char_##i;
 
 #define expr_stop(i) \
     stop_char_##i: \
@@ -9206,8 +9197,7 @@ copy_ascii:
 
     /* Long plain runs use four-word at a time, then one word. Short runs
        or '/' escaping use the table to avoid extra scans near escapes. */
-    if (likely(no_slash) &&
-        (usize)(ascii_end - src) >= sizeof(usize) * 6) {
+    if (likely(no_slash) && (usize)(ascii_end - src) >= sizeof(usize) * 6) {
         while ((usize)(ascii_end - src) >= sizeof(usize) * 4 &&
                word_copy_plain4(cur, src)) {
             cur += sizeof(usize) * 4;
@@ -11507,12 +11497,9 @@ static patch_op patch_op_get(yyjson_val *op) {
     return NULL; \
 } while (false)
 
-#define return_err_copy() \
-    return_err(MEMORY_ALLOCATION, "failed to copy value")
-#define return_err_key(_key) \
-    return_err(MISSING_KEY, "missing key " _key)
-#define return_err_val(_key) \
-    return_err(INVALID_MEMBER, "invalid member " _key)
+#define return_err_copy() return_err(MEMORY_ALLOCATION, "failed to copy value")
+#define return_err_key(_key) return_err(MISSING_KEY, "missing key " _key)
+#define return_err_val(_key) return_err(INVALID_MEMBER, "invalid member " _key)
 
 /* The `add` operation replaces the value if the target location is an
    existing object member, and inserts it otherwise (RFC 6902, 4.1). */
@@ -11524,8 +11511,7 @@ static_inline bool patch_ptr_add(yyjson_mut_val *root,
     memset(&ctx, 0, sizeof(ctx));
     if (yyjson_mut_ptr_getx(root, ptr, len, &ctx, NULL) &&
         yyjson_mut_is_obj(ctx.ctn)) {
-        return yyjson_mut_ptr_replacex(root, ptr, len, val,
-                                       NULL, err) != NULL;
+        return yyjson_mut_ptr_replacex(root, ptr, len, val, NULL, err) != NULL;
     }
     return yyjson_mut_ptr_addx(root, ptr, len, val, doc, false, NULL, err);
 }
@@ -13224,8 +13210,7 @@ bool yyjson_impl_sr_obj_find_req(yyjson_sr *sr, const char *key,
                                  usize key_len) {
     if (likely(yyjson_sr_obj_findn(sr, key, key_len))) return true;
     if (!sr_failed(sr)) {
-        return_err(KEY_NOT_FOUND,
-                   "key not found in the rest of the object");
+        return_err(KEY_NOT_FOUND, "key not found in the rest of the object");
     }
     return false;
 }
@@ -13468,8 +13453,7 @@ static_inline bool sw_failed(const yyjson_sw *sw) {
     return (sw->state & YYJSON_SW_STATE_FAIL) != 0;
 }
 
-static bool sw_set_err(yyjson_sw *sw, yyjson_write_code code,
-                       const char *msg) {
+static bool sw_set_err(yyjson_sw *sw, yyjson_write_code code, const char *msg) {
     if (sw_failed(sw)) return false;
     sw->state |= YYJSON_SW_STATE_FAIL;
     sw->err.code = code;
@@ -13580,8 +13564,7 @@ static_inline bool sw_flush_room(yyjson_sw *sw) {
 static_noinline bool sw_reserve_slow(yyjson_sw *sw, usize need) {
     if (!sw_flush_room(sw)) return false;
     if (sw->lim >= sw->cur && (usize)(sw->lim - sw->cur) >= need) return true;
-    if (sw_grow(sw, need, 0) &&
-        (usize)(sw->lim - sw->cur) >= need) return true;
+    if (sw_grow(sw, need, 0) && (usize)(sw->lim - sw->cur) >= need) return true;
     if (sw->grow) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
     return_err(BUFFER_LIMIT, MSG_BUF_LIMIT);
 }

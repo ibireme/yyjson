@@ -231,7 +231,7 @@ static void test_alc_pool_read(void) {
         free(buf);
 
 
-        // instu flag
+        // in-situ flag
         str = realloc(str, len + YYJSON_PADDING_SIZE);
         memset(str + len, 0, YYJSON_PADDING_SIZE);
 

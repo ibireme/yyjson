@@ -509,7 +509,7 @@ static void test_json_whitespace(void) {
 
 
     // ---------------------------------
-    // multe-byte whitespace
+    // multi-byte whitespace
     validate_whitespace
     (
      "[1, \xC2\xA0 2]",

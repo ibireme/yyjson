@@ -38,10 +38,10 @@ When reading a JSON, yyjson returns immutable documents and values.<br/>
 When building a JSON, yyjson creates mutable documents and values.<br/>
 The document holds the memory for all its JSON values and strings.<br/>
 
-For most immutable APIs, you can just add a `mut` after `yyjson_` to get the mutable version, for example:
+For most immutable APIs, you can just add `mut_` after `yyjson_` to get the mutable version, for example:
 ```c
-char *yyjson_write(yyjson_doc *doc, ...);
-char *yyjson_mut_write(yyjson_mut_doc *doc, ...);
+char *yyjson_write(const yyjson_doc *doc, yyjson_write_flag flg, size_t *len);
+char *yyjson_mut_write(const yyjson_mut_doc *doc, yyjson_write_flag flg, size_t *len);
 
 bool yyjson_is_str(const yyjson_val *val);
 bool yyjson_mut_is_str(const yyjson_mut_val *val);
@@ -51,14 +51,14 @@ The library also provides some functions to convert values between immutable and
 
 ```c
 // doc -> mut_doc
-yyjson_mut_doc *yyjson_doc_mut_copy(const yyjson_doc *doc, ...);
+yyjson_mut_doc *yyjson_doc_mut_copy(const yyjson_doc *doc, const yyjson_alc *alc);
 // val -> mut_val
-yyjson_mut_val *yyjson_val_mut_copy(const yyjson_val *val, ...);
+yyjson_mut_val *yyjson_val_mut_copy(yyjson_mut_doc *doc, const yyjson_val *val);
 
 // mut_doc -> doc
-yyjson_doc *yyjson_mut_doc_imut_copy(const yyjson_mut_doc *doc, ...);
-// mut_val -> val
-yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *val, ...);
+yyjson_doc *yyjson_mut_doc_imut_copy(const yyjson_mut_doc *doc, const yyjson_alc *alc);
+// mut_val -> doc
+yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *val, const yyjson_alc *alc);
 ```
 
 ## API for DOM string
@@ -73,12 +73,12 @@ bool yyjson_equals_strn(const yyjson_val *val, const char *str, size_t len);
 
 When creating JSON, yyjson treats strings as constants for better performance. However, if your string will be modified, you should use a function with a `cpy` to copy the string to the document, for example:
 ```c
-// reference only, null-terminated is required
+// reference only, null-terminator is required
 yyjson_mut_val *yyjson_mut_str(yyjson_mut_doc *doc, const char *str);
 // reference only, null-terminator is optional
 yyjson_mut_val *yyjson_mut_strn(yyjson_mut_doc *doc, const char *str, size_t len);
 
-// copied, null-terminated is required
+// copied, null-terminator is required
 yyjson_mut_val *yyjson_mut_strcpy(yyjson_mut_doc *doc, const char *str);
 // copied, null-terminator is optional
 yyjson_mut_val *yyjson_mut_strncpy(yyjson_mut_doc *doc, const char *str, size_t len);
@@ -289,7 +289,7 @@ yyjson_read_err err;
 yyjson_doc *doc = yyjson_read_opts(dat, dat_len, 0, NULL, &err);
 
 if (!doc) {
-    printf("read error: %s, code: %u at byte position: %lu\n",
+    printf("read error: %s, code: %u at byte position: %zu\n",
             err.msg, err.code, err.pos);
     // printed:
     // read error: trailing comma is not allowed, code: 7, at byte position: 40
@@ -308,7 +308,7 @@ yyjson_read_err err = ...;
 
 size_t line, col, chr;
 if (yyjson_locate_pos(dat, dat_len, err.pos, &line, &col, &chr)) {
-    printf("error at line: %lu, column: %lu, character index: %lu\n",
+    printf("error at line: %zu, column: %zu, character index: %zu\n",
            line, col, chr);
     // printed:
     // error at line: 3, column: 5, character index: 32
@@ -356,7 +356,7 @@ This is the default flag for JSON reader (RFC-8259 or ECMA-404 compliant):
 - Read floating-point number as `double` with correct rounding.
 - Read integer which cannot fit in `uint64_t` or `int64_t` as `double`.
 - Report error if double number is infinity.
-- Report error if string contains invalid UTF-8 character or BOM.
+- Report error on invalid UTF-8 in strings or a BOM before the document.
 - Report error on trailing commas, comments, `Inf` and `NaN` literals.
 
 ### **YYJSON_READ_INSITU**
@@ -565,8 +565,9 @@ Sample code 1:
 ```c
 yyjson_doc *doc = yyjson_read("[1,2,3]", 7, 0);
 char *json = yyjson_write(doc, YYJSON_WRITE_PRETTY, NULL);
-printf("%s\n", json);
+if (json) printf("%s\n", json);
 free(json);
+yyjson_doc_free(doc);
 ```
 
 Sample code 2:
@@ -579,8 +580,9 @@ yyjson_mut_arr_add_int(doc, arr, 2);
 yyjson_mut_arr_add_int(doc, arr, 3);
 
 char *json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, NULL);
-printf("%s\n", json);
+if (json) printf("%s\n", json);
 free(json);
+yyjson_mut_doc_free(doc);
 ```
 
 ## Write JSON to file
@@ -606,8 +608,9 @@ Sample code:
 
 ```c
 yyjson_doc *doc = yyjson_read_file("/tmp/test.json", 0, NULL, NULL);
-bool suc = yyjson_write_file("tmp/test.json", doc, YYJSON_WRITE_PRETTY, NULL, NULL);
+bool suc = yyjson_write_file("/tmp/test.json", doc, YYJSON_WRITE_PRETTY, NULL, NULL);
 if (suc) printf("OK");
+yyjson_doc_free(doc);
 ```
 
 ## Write JSON to file pointer
@@ -714,7 +717,7 @@ char *json = yyjson_write_opts(doc, YYJSON_WRITE_PRETTY | YYJSON_WRITE_ESCAPE_UN
 
 // get result
 if (json) {
-    printf("suc: %lu\n%s\n", len, json);
+    printf("suc: %zu\n%s\n", len, json);
 } else {
     printf("err: %u msg:%s\n", err.code, err.msg);
 }
@@ -767,7 +770,7 @@ Escape unicode as `\uXXXX`, making the output ASCII-only, for example:
 
 ```json
 ["Alizée, 😊"]
-["Aliz\\u00E9e, \\uD83D\\uDE0A"]
+["Aliz\u00E9e, \uD83D\uDE0A"]
 ```
 
 ### **YYJSON_WRITE_LOWERCASE_HEX**
@@ -1223,7 +1226,8 @@ yyjson_mut_obj_add(root, key, name1);
 yyjson_mut_doc_set_root(doc, root);
 
 // Write to JSON string
-const char *json = yyjson_mut_write(doc, 0, NULL);
+char *json = yyjson_mut_write(doc, 0, NULL);
+free(json);
 
 // Free the memory of doc and all values created from this doc.
 yyjson_mut_doc_free(doc);
@@ -1271,7 +1275,7 @@ yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *val, const yyjson_alc
 ```
 
 ## JSON Value Creation
-The following functions are used to create mutable JSON value,
+The following functions are used to create a mutable JSON value,
 the value's memory is held by the document.<br/>
 
 ```c
@@ -1298,30 +1302,30 @@ yyjson_mut_val *yyjson_mut_strncpy(yyjson_mut_doc *doc, const char *str, size_t 
 
 
 ## JSON Array Creation
-The following functions are used to create mutable JSON array.<br/>
+The following functions are used to create a mutable JSON array.<br/>
 
 ```c
 // Creates and returns an empty mutable array, returns NULL on error.
 yyjson_mut_val *yyjson_mut_arr(yyjson_mut_doc *doc);
 
 // Creates and returns a mutable array with a C array.
-yyjson_mut_val *yyjson_mut_arr_with_bool(yyjson_mut_doc *doc, bool *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint(yyjson_mut_doc *doc, int64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint(yyjson_mut_doc *doc, uint64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_real(yyjson_mut_doc *doc, double *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint8(yyjson_mut_doc *doc, int8_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint16(yyjson_mut_doc *doc, int16_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint32(yyjson_mut_doc *doc, int32_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint64(yyjson_mut_doc *doc, int64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint8(yyjson_mut_doc *doc, uint8_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint16(yyjson_mut_doc *doc, uint16_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint32(yyjson_mut_doc *doc, uint32_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint64(yyjson_mut_doc *doc, uint64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_float(yyjson_mut_doc *doc, float *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_double(yyjson_mut_doc *doc, double *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_bool(yyjson_mut_doc *doc, const bool *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint(yyjson_mut_doc *doc, const int64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint(yyjson_mut_doc *doc, const uint64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_real(yyjson_mut_doc *doc, const double *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint8(yyjson_mut_doc *doc, const int8_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint16(yyjson_mut_doc *doc, const int16_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint32(yyjson_mut_doc *doc, const int32_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint64(yyjson_mut_doc *doc, const int64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint8(yyjson_mut_doc *doc, const uint8_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint16(yyjson_mut_doc *doc, const uint16_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint32(yyjson_mut_doc *doc, const uint32_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint64(yyjson_mut_doc *doc, const uint64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_float(yyjson_mut_doc *doc, const float *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_double(yyjson_mut_doc *doc, const double *vals, size_t count);
 // sample code:
 int32_t vals[3] = {-1, 0, 1};
-yyjson_mut_val *arr = yyjson_mut_arr_with_sint32(doc, vals, 3);
+yyjson_mut_val *arr1 = yyjson_mut_arr_with_sint32(doc, vals, 3);
 
 // Creates and returns a mutable array with strings,
 // the strings should be encoded as UTF-8.
@@ -1331,7 +1335,7 @@ yyjson_mut_val *yyjson_mut_arr_with_strcpy(yyjson_mut_doc *doc, const char **val
 yyjson_mut_val *yyjson_mut_arr_with_strncpy(yyjson_mut_doc *doc, const char **vals, const size_t *lens, size_t count);
 // sample code:
 const char *strs[3] = {"Jan", "Feb", "Mar"};
-yyjson_mut_val *arr = yyjson_mut_arr_with_str(doc, strs, 3);
+yyjson_mut_val *arr2 = yyjson_mut_arr_with_str(doc, strs, 3);
 ```
 
 ## JSON Array Modification
@@ -1401,7 +1405,7 @@ yyjson_mut_val *yyjson_mut_arr_add_obj(yyjson_mut_doc *doc, yyjson_mut_val *arr)
 ```
 
 ## JSON Object Creation
-The following functions are used to create mutable JSON object.<br/>
+The following functions are used to create a mutable JSON object.<br/>
 
 ```c
 // Creates and returns a mutable object, returns NULL on error.
@@ -1445,9 +1449,10 @@ bool yyjson_mut_obj_add(yyjson_mut_val *obj, yyjson_mut_val *key, yyjson_mut_val
 // Note that this function takes a linear search time.
 bool yyjson_mut_obj_put(yyjson_mut_val *obj, yyjson_mut_val *key, yyjson_mut_val *val);
 
-// Removes a key-value pair from the object with a given key.
+// Removes all key-value pairs for the given key.
+// Returns the first matched value, or NULL if not found.
 // Note that this function takes a linear search time.
-bool yyjson_mut_obj_remove(yyjson_mut_val *obj, yyjson_mut_val *key);
+yyjson_mut_val *yyjson_mut_obj_remove(yyjson_mut_val *obj, yyjson_mut_val *key);
 
 // Removes all key-value pairs in this object.
 bool yyjson_mut_obj_clear(yyjson_mut_val *obj);
@@ -1475,8 +1480,8 @@ yyjson_mut_val *yyjson_mut_obj_add_obj(yyjson_mut_doc *doc, yyjson_mut_val *obj,
 // Convenience API:
 // Removes all key-value pairs for the given key.
 // Note that this function takes a linear search time.
-bool yyjson_mut_obj_remove_str(yyjson_mut_val *obj, const char *key);
-bool yyjson_mut_obj_remove_strn(yyjson_mut_val *obj, const char *key, size_t len);
+yyjson_mut_val *yyjson_mut_obj_remove_str(yyjson_mut_val *obj, const char *key);
+yyjson_mut_val *yyjson_mut_obj_remove_strn(yyjson_mut_val *obj, const char *key, size_t len);
 
 // Convenience API:
 // Replaces all matching keys with the new key.
@@ -1543,7 +1548,7 @@ printf("%s\n", yyjson_get_str(val)); // Ron
 
 yyjson_ptr_err err;
 yyjson_val *val2 = yyjson_doc_ptr_getx(doc, "/", 1, &err);
-if (!val2) printf("err %d: %s\n", err.code, err.msg); // err 3: cannot be resolved
+if (!val2) printf("err %u: %s\n", err.code, err.msg); // err 3: JSON pointer cannot be resolved
 ```
 
 The library also supports modifying JSON values using `JSON Pointer`.
@@ -1607,11 +1612,12 @@ yyjson_mut_doc *doc = ...;
 
 // get error code and message
 yyjson_ptr_err err;
-yyjson_mut_doc_ptr_setx(doc, "/b/99", 4, yyjson_mut_int(doc, 99), true, NULL, &err);
-if (err.code) printf("err: %s\n", err.msg); // err: cannot resolve
+yyjson_mut_doc_ptr_setx(doc, "/b/99", 5, yyjson_mut_int(doc, 99), true, NULL, &err);
+if (err.code) printf("err: %s\n", err.msg); // err: JSON pointer cannot be resolved
 
 // get target value's context
 // perform some operations without reparsing the JSON Pointer
+yyjson_ptr_ctx ctx;
 yyjson_mut_val *val = yyjson_mut_doc_ptr_getx(doc, "/b/0", 4, &ctx, &err);
 if (yyjson_mut_is_null(val)) yyjson_ptr_ctx_remove(&ctx);
 // now: {"a":0,"b":[2,3]}

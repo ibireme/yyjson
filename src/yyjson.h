@@ -751,8 +751,7 @@ typedef struct yyjson_alc {
  @param buf The buffer memory for this allocator.
     If `buf` is NULL, returns false.
  @param size The size of `buf`, in bytes.
-    If `size` is less than 8 words (32/64 bytes on 32/64-bit OS),
-    returns false.
+    If `size` is less than 8 words (32/64 bytes on 32/64-bit OS), returns false.
  @return true if the `alc` has been successfully initialized.
 
  @b Example
@@ -762,7 +761,7 @@ typedef struct yyjson_alc {
     yyjson_alc alc;
     yyjson_alc_pool_init(&alc, buf, 1024);
 
-    const char *json = "{\"name\":\"Helvetica\",\"size\":16}";
+    char json[] = "{\"name\":\"Helvetica\",\"size\":16}";
     yyjson_doc *doc = yyjson_read_opts(json, strlen(json), 0, &alc, NULL);
     // the memory of `doc` is on the stack
  @endcode
@@ -871,7 +870,7 @@ static const yyjson_read_flag YYJSON_READ_NOFLAG                    = 0;
 /** Read the input data in-situ.
     This option allows the reader to modify and use input data to store string
     values, which can increase reading speed slightly.
-    The caller should hold the input data before freeing the document.
+    The caller must keep the input data until the document is freed.
     The input data must be followed by at least `YYJSON_PADDING_SIZE` writable
     bytes, not included in the input length. */
 static const yyjson_read_flag YYJSON_READ_INSITU                    = 1 << 0;
@@ -881,7 +880,7 @@ static const yyjson_read_flag YYJSON_READ_INSITU                    = 1 << 0;
     in larger data, such as `NDJSON`. */
 static const yyjson_read_flag YYJSON_READ_STOP_WHEN_DONE            = 1 << 1;
 
-/** Allow single trailing comma at the end of an object or array,
+/** Allow a single trailing comma at the end of an object or array,
     such as `[1,2,3,]`, `{"a":1,"b":2,}` (non-standard). */
 static const yyjson_read_flag YYJSON_READ_ALLOW_TRAILING_COMMAS     = 1 << 2;
 
@@ -1315,7 +1314,7 @@ yyjson_api_inline const char *yyjson_mut_read_number(const char *dat,
 typedef uint32_t yyjson_write_flag;
 
 /** Default option:
-    - Write JSON minify.
+    - Write minified JSON.
     - Report error on inf or nan number.
     - Report error on invalid UTF-8 string.
     - Do not escape unicode or slash. */
@@ -2265,7 +2264,7 @@ yyjson_api_inline yyjson_val *yyjson_arr_get_first(const yyjson_val *arr);
 /** Returns the last element of this array.
     Returns NULL if `arr` is NULL/empty or type is not array.
     @warning This function takes a linear search time if array is not flat.
-        For example: `[1,{},3]` is flat, `[1,[2],3]` is not flat.*/
+        For example: `[1,{},3]` is flat, `[1,[2],3]` is not flat. */
 yyjson_api_inline yyjson_val *yyjson_arr_get_last(const yyjson_val *arr);
 
 
@@ -3069,8 +3068,7 @@ yyjson_api_inline yyjson_mut_arr_iter yyjson_mut_arr_iter_with(
  Returns whether the iteration has more elements.
  If `iter` is NULL, returns false.
  */
-yyjson_api_inline bool yyjson_mut_arr_iter_has_next(
-    yyjson_mut_arr_iter *iter);
+yyjson_api_inline bool yyjson_mut_arr_iter_has_next(yyjson_mut_arr_iter *iter);
 
 /**
  Returns the next element in the iteration, or NULL on end.
@@ -3152,7 +3150,7 @@ yyjson_api_inline yyjson_mut_val *yyjson_mut_arr_with_bool(
  @b Example
  @code
     const int64_t vals[3] = { -1, 0, 1 };
-    yyjson_mut_val *arr = yyjson_mut_arr_with_sint64(doc, vals, 3);
+    yyjson_mut_val *arr = yyjson_mut_arr_with_sint(doc, vals, 3);
  @endcode
  */
 yyjson_api_inline yyjson_mut_val *yyjson_mut_arr_with_sint(
@@ -3331,8 +3329,8 @@ yyjson_api_inline yyjson_mut_val *yyjson_mut_arr_with_uint32(
 
  @b Example
  @code
-     const uint64_t vals[3] = { 0, 1, 0 };
-     yyjson_mut_val *arr = yyjson_mut_arr_with_uint64(doc, vals, 3);
+    const uint64_t vals[3] = { 0, 1, 0 };
+    yyjson_mut_val *arr = yyjson_mut_arr_with_uint64(doc, vals, 3);
  @endcode
  */
 yyjson_api_inline yyjson_mut_val *yyjson_mut_arr_with_uint64(
@@ -3464,7 +3462,7 @@ yyjson_api_inline yyjson_mut_val *yyjson_mut_arr_with_strcpy(
  @code
     const char *vals[3] = { "a", "bb", "c" };
     const size_t lens[3] = { 1, 2, 1 };
-    yyjson_mut_val *arr = yyjson_mut_arr_with_strn(doc, vals, lens, 3);
+    yyjson_mut_val *arr = yyjson_mut_arr_with_strncpy(doc, vals, lens, 3);
  @endcode
  */
 yyjson_api_inline yyjson_mut_val *yyjson_mut_arr_with_strncpy(
@@ -3580,8 +3578,7 @@ yyjson_api_inline bool yyjson_mut_arr_clear(yyjson_mut_val *arr);
  @param idx Index (or times) to rotate.
  @warning This function takes a linear search time.
  */
-yyjson_api_inline bool yyjson_mut_arr_rotate(yyjson_mut_val *arr,
-                                             size_t idx);
+yyjson_api_inline bool yyjson_mut_arr_rotate(yyjson_mut_val *arr, size_t idx);
 
 
 
@@ -3895,8 +3892,7 @@ yyjson_api_inline yyjson_mut_obj_iter yyjson_mut_obj_iter_with(
  Returns whether the iteration has more elements.
  If `iter` is NULL, returns false.
  */
-yyjson_api_inline bool yyjson_mut_obj_iter_has_next(
-    yyjson_mut_obj_iter *iter);
+yyjson_api_inline bool yyjson_mut_obj_iter_has_next(yyjson_mut_obj_iter *iter);
 
 /**
  Returns the next key in the iteration, or NULL on end.
@@ -4137,8 +4133,7 @@ yyjson_api_inline bool yyjson_mut_obj_replace(yyjson_mut_val *obj,
  @return Whether the operation was successful.
  @warning This function takes a linear search time.
  */
-yyjson_api_inline bool yyjson_mut_obj_rotate(yyjson_mut_val *obj,
-                                             size_t idx);
+yyjson_api_inline bool yyjson_mut_obj_rotate(yyjson_mut_val *obj, size_t idx);
 
 
 
@@ -4653,8 +4648,8 @@ yyjson_api_inline bool yyjson_mut_doc_ptr_addx(yyjson_mut_doc *doc,
  Add (insert) value by a JSON pointer.
  @param val The target JSON value.
  @param ptr The JSON pointer string (UTF-8 with null-terminator).
- @param doc Only used to create new values when needed.
  @param new_val The value to be added.
+ @param doc Only used to create new values when needed.
  @return true if JSON pointer is valid and new value is added, false otherwise.
  @note The parent nodes will be created if they do not exist.
  */
@@ -4668,8 +4663,8 @@ yyjson_api_inline bool yyjson_mut_ptr_add(yyjson_mut_val *val,
  @param val The target JSON value.
  @param ptr The JSON pointer string (UTF-8, null-terminator is not required).
  @param len The length of `ptr` in bytes.
- @param doc Only used to create new values when needed.
  @param new_val The value to be added.
+ @param doc Only used to create new values when needed.
  @return true if JSON pointer is valid and new value is added, false otherwise.
  @note The parent nodes will be created if they do not exist.
  */
@@ -4683,8 +4678,8 @@ yyjson_api_inline bool yyjson_mut_ptr_addn(yyjson_mut_val *val,
  @param val The target JSON value.
  @param ptr The JSON pointer string (UTF-8, null-terminator is not required).
  @param len The length of `ptr` in bytes.
- @param doc Only used to create new values when needed.
  @param new_val The value to be added.
+ @param doc Only used to create new values when needed.
  @param create_parent Whether to create parent nodes if they do not exist.
  @param ctx A pointer to store the result context, or NULL if not needed.
  @param err A pointer to store the error information, or NULL if not needed.
@@ -5284,8 +5279,7 @@ yyjson_api yyjson_read_code yyjson_sr_get_err(const yyjson_sr *sr,
     Returns 0 if `sr` is NULL. */
 yyjson_api_inline uint64_t yyjson_sr_get_pos(const yyjson_sr *sr);
 
-/** Returns the current nesting depth (0 at root).
-    Returns 0 if `sr` is NULL. */
+/** Returns the current nesting depth (0 at root). Returns 0 if `sr` is NULL. */
 yyjson_api_inline size_t yyjson_sr_get_depth(const yyjson_sr *sr);
 
 /** Returns the type of the innermost open container, `YYJSON_TYPE_ARR` or
@@ -5669,8 +5663,7 @@ yyjson_api yyjson_write_code yyjson_sw_get_err(const yyjson_sw *sw,
     Returns 0 if `sw` is NULL. */
 yyjson_api_inline uint64_t yyjson_sw_get_len(const yyjson_sw *sw);
 
-/** Returns the current nesting depth (0 at root).
-    Returns 0 if `sw` is NULL. */
+/** Returns the current nesting depth (0 at root). Returns 0 if `sw` is NULL. */
 yyjson_api_inline size_t yyjson_sw_get_depth(const yyjson_sw *sw);
 
 /** Returns the type of the innermost open container, `YYJSON_TYPE_ARR` or
@@ -7787,8 +7780,7 @@ yyjson_api_inline bool yyjson_mut_arr_clear(yyjson_mut_val *arr) {
     return false;
 }
 
-yyjson_api_inline bool yyjson_mut_arr_rotate(yyjson_mut_val *arr,
-                                             size_t idx) {
+yyjson_api_inline bool yyjson_mut_arr_rotate(yyjson_mut_val *arr, size_t idx) {
     if (yyjson_likely(yyjson_mut_is_arr(arr) &&
                       unsafe_yyjson_get_len(arr) > idx)) {
         yyjson_mut_val *val = (yyjson_mut_val *)arr->uni.ptr;
@@ -8358,8 +8350,7 @@ yyjson_api_inline bool yyjson_mut_obj_replace(yyjson_mut_val *obj,
     return false;
 }
 
-yyjson_api_inline bool yyjson_mut_obj_rotate(yyjson_mut_val *obj,
-                                             size_t idx) {
+yyjson_api_inline bool yyjson_mut_obj_rotate(yyjson_mut_val *obj, size_t idx) {
     if (yyjson_likely(yyjson_mut_is_obj(obj) &&
                       unsafe_yyjson_get_len(obj) > idx)) {
         unsafe_yyjson_mut_obj_rotate(obj, idx);
@@ -8619,7 +8610,7 @@ yyjson_api_inline bool yyjson_mut_obj_rename_keyn(yyjson_mut_doc *doc,
         err->msg = _msg; \
         err->pos = 0; \
     } \
-} while(false)
+} while (false)
 
 /* require: val != NULL, *ptr == '/', len > 0 */
 yyjson_api yyjson_val *unsafe_yyjson_ptr_getx(const yyjson_val *val,
@@ -8884,7 +8875,7 @@ yyjson_api_inline bool yyjson_mut_ptr_addx(yyjson_mut_val *val,
         return false;
     }
     return unsafe_yyjson_mut_ptr_putx(val, ptr, len, new_val,
-                                       doc, create_parent, true, ctx, err);
+                                      doc, create_parent, true, ctx, err);
 }
 
 yyjson_api_inline bool yyjson_mut_doc_ptr_set(yyjson_mut_doc *doc,
@@ -10405,8 +10396,7 @@ yyjson_api_inline bool yyjson_impl_sw_ctn_end(yyjson_sw *sw, uint8_t close) {
     *cur++ = close;
     sw->cur = cur;
     if (sw->lim < sw->win_end) sw->lim++;
-    sw->state = (uint8_t)((prev | YYJSON_SW_STATE_DONE) &
-                          ~YYJSON_SW_STATE_KEY);
+    sw->state = (uint8_t)((prev | YYJSON_SW_STATE_DONE) & ~YYJSON_SW_STATE_KEY);
     return true;
 
 slow:
