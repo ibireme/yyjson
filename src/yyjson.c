@@ -5656,7 +5656,17 @@ arr_val_begin:
         goto fail_string;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto arr_val_begin;
+        u8 *trivia = cur;
+        if (skip_trivia(&cur, eof, flg)) {
+            if (unlikely(*cur == ']' && ctn_len > 0 &&
+                         !has_allow(TRAILING_COMMAS))) {
+                /* scan before skipped trivia so ',' in comments is ignored */
+                cur = trivia;
+                do { cur--; } while (*cur != ',');
+                goto fail_trailing_comma;
+            }
+            goto arr_val_begin;
+        }
         if (cur == eof) goto fail_comment;
     }
     goto fail_character_val;
@@ -5745,7 +5755,17 @@ obj_key_begin:
     /* skip trivia before reading an unquoted key: the lead byte of a
        non-ASCII whitespace (e.g. U+00A0) is also an identifier start */
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto obj_key_begin;
+        u8 *trivia = cur;
+        if (skip_trivia(&cur, eof, flg)) {
+            if (unlikely(*cur == '}' && ctn_len > 0 &&
+                         !has_allow(TRAILING_COMMAS))) {
+                /* scan before skipped trivia so ',' in comments is ignored */
+                cur = trivia;
+                do { cur--; } while (*cur != ',');
+                goto fail_trailing_comma;
+            }
+            goto obj_key_begin;
+        }
         if (cur == eof) goto fail_comment;
     }
     if (has_allow(UNQUOTED_KEY) && char_is_id_start(*cur)) {
@@ -6100,7 +6120,17 @@ arr_val_begin:
         goto fail_string;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto arr_val_begin;
+        u8 *trivia = cur;
+        if (skip_trivia(&cur, eof, flg)) {
+            if (unlikely(*cur == ']' && ctn_len > 0 &&
+                         !has_allow(TRAILING_COMMAS))) {
+                /* scan before skipped trivia so ',' in comments is ignored */
+                cur = trivia;
+                do { cur--; } while (*cur != ',');
+                goto fail_trailing_comma;
+            }
+            goto arr_val_begin;
+        }
         if (cur == eof) goto fail_comment;
     }
     goto fail_character_val;
@@ -6207,7 +6237,17 @@ obj_key_begin:
     /* skip trivia before reading an unquoted key: the lead byte of a
        non-ASCII whitespace (e.g. U+00A0) is also an identifier start */
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto obj_key_begin;
+        u8 *trivia = cur;
+        if (skip_trivia(&cur, eof, flg)) {
+            if (unlikely(*cur == '}' && ctn_len > 0 &&
+                         !has_allow(TRAILING_COMMAS))) {
+                /* scan before skipped trivia so ',' in comments is ignored */
+                cur = trivia;
+                do { cur--; } while (*cur != ',');
+                goto fail_trailing_comma;
+            }
+            goto obj_key_begin;
+        }
         if (cur == eof) goto fail_comment;
     }
     if (has_allow(UNQUOTED_KEY) && char_is_id_start(*cur)) {
