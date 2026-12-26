@@ -130,8 +130,8 @@ static int test_sw(void) {
     yyjson_sw sw;
     yy_assert(yyjson_sw_init_buf(&sw, out, sizeof(out), NULL));
     if (sw_write_sample(&sw)) return 1;
-    yy_assert(yyjson_sw_data(&sw, &len) == out && len == strlen(json));
-    yy_assert(yyjson_sw_len(&sw) == len);
+    yy_assert(yyjson_sw_get_data(&sw, &len) == out && len == strlen(json));
+    yy_assert(yyjson_sw_get_len(&sw) == len);
     yy_assert(str_eq(out, json));
     yyjson_sw_free(&sw);
 

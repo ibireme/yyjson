@@ -171,8 +171,8 @@ uint32_t yyjson_version(void) {
 #   endif
 #endif
 
-#if YYJSON_DISABLE_FAST_FP_CONV && YYJSON_FREESTANDING
-#   error DISABLE_FAST_FP_CONV and FREESTANDING cannot be used together
+#if YYJSON_DISABLE_FAST_FP_CONV && (YYJSON_FREESTANDING || YYJSON_DISABLE_FILE)
+#   error DISABLE_FAST_FP_CONV requires stdio.h
 #endif
 
 /* Inf and NaN */
@@ -3393,6 +3393,9 @@ bool yyjson_locate_pos(const char *str, size_t len, size_t pos,
 
 #if !YYJSON_DISABLE_READER /* reader begin */
 
+/* Keep the 4-byte DOM padding for ABI compatibility. */
+#define YYJSON_DOM_PADDING_SIZE 4
+
 /* Check read flag, avoids `always false` warning when disabled. */
 #define has_flg(_flg) unlikely(has_rflag(flg, YYJSON_READ_##_flg, 0))
 #define has_allow(_flg) unlikely(has_rflag(flg, YYJSON_READ_ALLOW_##_flg, 1))
@@ -6579,10 +6582,10 @@ yyjson_doc *yyjson_read_opts(char *dat, usize len,
         eof = (u8 *)dat + len;
         cur = (u8 *)dat;
     } else {
-        if (unlikely(len >= USIZE_MAX - YYJSON_PADDING_SIZE)) {
+        if (unlikely(len >= USIZE_MAX - YYJSON_DOM_PADDING_SIZE)) {
             return_err(0, MEMORY_ALLOCATION, MSG_ALLOC);
         }
-        hdr = (u8 *)alc.malloc(alc.ctx, len + YYJSON_PADDING_SIZE);
+        hdr = (u8 *)alc.malloc(alc.ctx, len + YYJSON_DOM_PADDING_SIZE);
         if (unlikely(!hdr)) {
             return_err(0, MEMORY_ALLOCATION, MSG_ALLOC);
         }
@@ -6590,8 +6593,7 @@ yyjson_doc *yyjson_read_opts(char *dat, usize len,
         cur = hdr;
         memcpy(hdr, dat, len);
     }
-    /* 4-byte padding is sufficient; keep 4 for old ABI compatibility. */
-    memset(eof, 0, 4);
+    memset(eof, 0, YYJSON_DOM_PADDING_SIZE);
 
     if (has_allow(BOM)) {
         if (len >= 3 && is_utf8_bom(cur)) cur += 3;
@@ -6713,7 +6715,7 @@ yyjson_doc *yyjson_read_fp(FILE *file,
     if (file_size > 0) {
         /* read the entire file in one call */
         dat_size = (usize)file_size;
-        buf_size = dat_size + YYJSON_PADDING_SIZE;
+        buf_size = dat_size + YYJSON_DOM_PADDING_SIZE;
         buf = alc.malloc(alc.ctx, buf_size);
         if (buf == NULL) {
             return_err(MEMORY_ALLOCATION, MSG_ALLOC);
@@ -6729,7 +6731,7 @@ yyjson_doc *yyjson_read_fp(FILE *file,
         usize read_size;
         void *tmp;
 
-        buf_size = YYJSON_PADDING_SIZE;
+        buf_size = YYJSON_DOM_PADDING_SIZE;
         while (true) {
             if (buf_size + chunk_now < buf_size) { /* overflow */
                 return_err(MEMORY_ALLOCATION, MSG_ALLOC);
@@ -6743,7 +6745,7 @@ yyjson_doc *yyjson_read_fp(FILE *file,
                 if (!tmp) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
                 buf = tmp;
             }
-            tmp = ((u8 *)buf) + buf_size - YYJSON_PADDING_SIZE - chunk_now;
+            tmp = ((u8 *)buf) + buf_size - YYJSON_DOM_PADDING_SIZE - chunk_now;
             read_size = fread_safe(tmp, chunk_now, file);
             dat_size += read_size;
             if (read_size != chunk_now) {
@@ -6757,7 +6759,7 @@ yyjson_doc *yyjson_read_fp(FILE *file,
     }
 
     /* read JSON */
-    memset((u8 *)buf + dat_size, 0, YYJSON_PADDING_SIZE);
+    memset((u8 *)buf + dat_size, 0, YYJSON_DOM_PADDING_SIZE);
     flg |= YYJSON_READ_INSITU;
     doc = yyjson_read_opts((char *)buf, dat_size, flg, &alc, err);
     if (doc) {
@@ -6809,18 +6811,18 @@ const char *yyjson_read_number(const char *dat,
 #if YYJSON_DISABLE_FAST_FP_CONV
     if (!alc) alc = &YYJSON_DEFAULT_ALC;
     dat_len = strlen(dat);
-    if (dat_len + YYJSON_PADDING_SIZE <= sizeof(buf)) {
+    if (dat_len + YYJSON_DOM_PADDING_SIZE <= sizeof(buf)) {
         hdr = buf;
         cur = hdr;
     } else {
-        hdr = (u8 *)alc->malloc(alc->ctx, dat_len + YYJSON_PADDING_SIZE);
+        hdr = (u8 *)alc->malloc(alc->ctx, dat_len + YYJSON_DOM_PADDING_SIZE);
         cur = hdr;
         if (unlikely(!hdr)) {
             return_err(cur, MEMORY_ALLOCATION, MSG_ALLOC);
         }
     }
     memcpy(hdr, dat, dat_len);
-    memset(hdr + dat_len, 0, YYJSON_PADDING_SIZE);
+    memset(hdr + dat_len, 0, YYJSON_DOM_PADDING_SIZE);
 #endif
 
 #if YYJSON_DISABLE_FAST_FP_CONV
@@ -6894,7 +6896,7 @@ yyjson_incr_state *yyjson_incr_new(char *buf, size_t buf_len,
     flg &= ~YYJSON_READ_ALLOW_INVALID_UNICODE;
 
     if (unlikely(!buf)) return NULL;
-    if (unlikely(buf_len >= USIZE_MAX - YYJSON_PADDING_SIZE)) return NULL;
+    if (unlikely(buf_len >= USIZE_MAX - YYJSON_DOM_PADDING_SIZE)) return NULL;
     state = (yyjson_incr_state *)alc.malloc(alc.ctx, sizeof(*state));
     if (!state) return NULL;
     memset(state, 0, sizeof(yyjson_incr_state));
@@ -6906,15 +6908,15 @@ yyjson_incr_state *yyjson_incr_new(char *buf, size_t buf_len,
     if (has_flg(INSITU)) {
         state->hdr = (u8 *)buf;
     } else {
-        state->hdr = (u8 *)alc.malloc(alc.ctx, buf_len + YYJSON_PADDING_SIZE);
+        state->hdr = (u8 *)alc.malloc(alc.ctx,
+                                      buf_len + YYJSON_DOM_PADDING_SIZE);
         if (unlikely(!state->hdr)) {
             alc.free(alc.ctx, state);
             return NULL;
         }
         memcpy(state->hdr, buf, buf_len);
     }
-    /* 4-byte padding is sufficient; keep 4 for old ABI compatibility. */
-    memset(state->hdr + buf_len, 0, 4);
+    memset(state->hdr + buf_len, 0, YYJSON_DOM_PADDING_SIZE);
     state->cur = state->hdr;
     state->raw_ptr = state->raw_end;
     state->label = LABEL_doc_begin;
@@ -11917,7 +11919,8 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
 
 
 
-#if !YYJSON_DISABLE_STREAMING
+#if !YYJSON_DISABLE_STREAMING && \
+    (!YYJSON_DISABLE_READER || !YYJSON_DISABLE_WRITER)
 
 /*==============================================================================
  * MARK: - Streaming Buffer (Private)
@@ -11953,7 +11956,7 @@ static u8 *sbuf_grow(const yyjson_alc *alc, u8 *ptr, usize *len, usize need,
     return p;
 }
 
-#endif /* YYJSON_DISABLE_STREAMING */
+#endif /* !YYJSON_DISABLE_STREAMING && (!READER || !WRITER) */
 
 
 
@@ -11975,20 +11978,20 @@ static u8 *sbuf_grow(const yyjson_alc *alc, u8 *ptr, usize *len, usize need,
  boundary. Each open container stores its closing bracket (`]` or `}`) at
  `buf_end[-depth]`. At document level, `depth` and `ctn` are zero.
 
- Refill moves any kept prefix (such as a decoded string or key) and unread input
- to `hdr`. In-situ input stays in the caller's buffer (`hdr != buf`), and the
+ Refill compacts the active view (if any) and unread input to `hdr`.
+ In-situ input stays in the caller's buffer (`hdr != buf`), and the
  allocated buffer holds only the stack.
  */
 
 #define return_err(_code, _msg) do { \
     (void)sr_set_err_at(sr, YYJSON_READ_ERROR_##_code, _msg, \
-                        yyjson_sr_pos(sr)); \
+                        yyjson_sr_get_pos(sr)); \
     return false; \
 } while (false)
 
 #define return_err_val(_code, _msg, _val) do { \
     (void)sr_set_err_at(sr, YYJSON_READ_ERROR_##_code, _msg, \
-                        yyjson_sr_pos(sr)); \
+                        yyjson_sr_get_pos(sr)); \
     return (_val); \
 } while (false)
 
@@ -12016,7 +12019,7 @@ static bool sr_set_err_at(yyjson_sr *sr, yyjson_read_code code,
 }
 
 static bool sr_no_val(yyjson_sr *sr) {
-    return_err(INVALID_PARAMETER, "no current value, call next or find first");
+    return_err(INVALID_PARAMETER, "no current value");
 }
 
 static_inline bool sr_skip_unread(yyjson_sr *sr) {
@@ -12031,14 +12034,14 @@ static void sr_sync_cap(yyjson_sr *sr) {
     sr->cap = yyjson_min(bytes, sr->max_depth);
 }
 
-/** Bytes still free for input: the live stack and the padding stay put. */
+/** Free bytes between unread input and the stack/padding. */
 static usize sr_io_room(const yyjson_sr *sr) {
     usize gap = (usize)(sr->buf_end - sr->end);
     usize need = sr->depth + YYJSON_PADDING_SIZE;
     return gap > need ? gap - need : 0;
 }
 
-/** Move a kept prefix and unread input to the start of the buffer. */
+/** Move the active view (if any) and unread input to `hdr`. */
 static void sr_compact(yyjson_sr *sr, yyjson_sv *keep) {
     usize len = keep ? keep->len : 0;
     usize spent = (usize)(sr->cur - sr->hdr) - len;
@@ -12095,7 +12098,7 @@ static bool sr_reserve(yyjson_sr *sr) {
 /** Refill while keeping an optional view. Returns false on EOF or error. */
 static_noinline bool sr_refill(yyjson_sr *sr, yyjson_sv *keep) {
     usize room, want, got;
-    const usize reserve = YYJSON_SR_POOL_SIZE_MIN;
+    usize reserve = YYJSON_SR_POOL_SIZE_MIN;
     u8 probe;
     if (unlikely(sr_failed(sr) || sr->eof)) return false;
     room = sr_io_room(sr);
@@ -12114,12 +12117,18 @@ static_noinline bool sr_refill(yyjson_sr *sr, yyjson_sv *keep) {
     want = yyjson_max(want, 1); /* probe for EOF if full */
     if (sr->read) {
         got = sr->read(sr->ctx, room ? constcast(u8 *)sr->end : &probe, want);
-        if (got > want) return_err(STREAMING_IO, MSG_READ);
+        if (got > want) {
+            u64 pos = sr->ofs + (u64)(sr->end - sr->hdr);
+            return sr_set_err_at(sr, YYJSON_READ_ERROR_STREAMING_IO,
+                                 MSG_READ, pos);
+        }
     } else {
         got = (usize)(sr->in_end - sr->in_cur);
         got = yyjson_min(got, want);
         if (room) memcpy(constcast(u8 *)sr->end, sr->in_cur, got);
         sr->in_cur += got;
+        /* all memory input has been copied */
+        if (sr->in_cur == sr->in_end) sr->eof = true;
     }
     if (!got) sr->eof = true;
     if (!room && got) {
@@ -12129,7 +12138,7 @@ static_noinline bool sr_refill(yyjson_sr *sr, yyjson_sv *keep) {
     sr->end += got;
     memset(constcast(u8 *)sr->end, 0, YYJSON_PADDING_SIZE);
     sr_sync_cap(sr);
-    /* defer stack growth until the next container */
+    /* grow the stack when the next container begins */
     if (sr->grow && sr->depth > reserve &&
         sr->depth >= (usize)(sr->buf_end - sr->buf) / 2) {
         sr->cap = sr->depth;
@@ -12292,6 +12301,7 @@ static_inline yyjson_sv sr_scan_str(yyjson_sr *sr) {
 /** Read the next key and leave the cursor at its value. */
 static_inline bool sr_obj_next(yyjson_sr *sr, yyjson_sv *key) {
     const u8 *p;
+    yyjson_sv k;
     if (sr_failed(sr)) return false;
     if (!sr_skip_space(sr, NULL)) {
         return_err(UNEXPECTED_END, MSG_OBJ_OPEN);
@@ -12312,13 +12322,13 @@ static_inline bool sr_obj_next(yyjson_sr *sr, yyjson_sv *key) {
     if (*sr->cur != '"') {
         return_err(UNEXPECTED_CHARACTER, MSG_OBJ_KEY);
     }
-    *key = sr_scan_str(sr);
+    k = sr_scan_str(sr);
     if (sr_failed(sr)) return false;
     /* empty keys use static "" to avoid dangling across refill */
-    if (!key->len) key->ptr = "";
+    if (!k.len) k.ptr = "";
     /* keep the terminator along with a nonempty key */
-    if (key->len) key->len++;
-    if (!sr_skip_space(sr, key->len ? key : NULL)) {
+    if (k.len) k.len++;
+    if (!sr_skip_space(sr, k.len ? &k : NULL)) {
         return_err(UNEXPECTED_END, MSG_NOT_END);
     }
     p = sr->cur;
@@ -12326,13 +12336,14 @@ static_inline bool sr_obj_next(yyjson_sr *sr, yyjson_sv *key) {
         return_err(UNEXPECTED_CHARACTER, MSG_OBJ_SEP);
     }
     sr->cur = p + 1;
-    if (!sr_skip_space(sr, key->len ? key : NULL)) {
+    if (!sr_skip_space(sr, k.len ? &k : NULL)) {
         return_err(UNEXPECTED_END, MSG_NOT_END);
     }
-    if (key->len) key->len--;
+    if (k.len) k.len--;
     if (!yyjson_impl_sr_char_is(*sr->cur, VAL)) {
         return_err(UNEXPECTED_CHARACTER, MSG_CHAR);
     }
+    *key = k;
     sr->state = YYJSON_SR_STATE_VAL;
     return true;
 }
@@ -12442,7 +12453,7 @@ yyjson_read_code yyjson_sr_get_err(const yyjson_sr *sr, yyjson_read_err *err) {
     and flags in the same order places the first flag at bit 0. */
 static_inline u32 sr_pack_word(usize flags) {
     static const u8 weights[] = { 128, 64, 32, 16, 8, 4, 2, 1 };
-    const usize mul = word_load(weights + 8 - sizeof(usize));
+    usize mul = word_load(weights + 8 - sizeof(usize));
     return (u32)((flags * mul) >> (sizeof(usize) * 8 - 8));
 }
 
@@ -12461,18 +12472,17 @@ static_inline u32 sr_pack_32(const u8 *flags) {
 }
 #endif
 
-/** Scan 32 bytes for quotes, brackets and backslashes.
-    If no bracket, backslash or `|` is found, update `in_str` and return
-    false. The scan treats `|` as a backslash. */
+/** Scan 32 bytes for quotes, brackets and backslashes (treats `|` as `\`).
+    If none of `[`, `]`, `{`, `}`, `\`, `|` appear, update `in_str` and
+    return false. Uses sum reduction on GCC/MSVC and OR/XOR on Clang for
+    auto-vectorization; unrolling at -O2 avoids spilling `hits`/`qs`. */
 static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
                                  u32 *brackets, u32 *quotes) {
     usize i;
 #if SR_HAS_AUTOVEC
     u8 qs[32], hits[32];
     u8 hit = 0, parity = 0;
-    /* Clang prefers OR/XOR; GCC and MSVC vectorize sums better */
-    const bool use_sum = !YYJSON_IS_CLANG;
-    /* unroll two 16-byte vector steps at -O2 to avoid spilling hits/qs */
+    bool use_sum = !YYJSON_IS_CLANG;
 #if YYJSON_IS_REAL_GCC && yyjson_gcc_available(12, 0, 0)
 #   pragma GCC unroll 2
 #endif
@@ -12528,7 +12538,7 @@ static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
 /** Skip to the next quote. No decoding or validation is needed here. */
 static_inline const u8 *sr_find_quote(const u8 *cur, const u8 *end) {
 #if SR_HAS_AUTOVEC
-    const usize step = sizeof(usize) * 4;
+    usize step = sizeof(usize) * 4;
     while ((usize)(end - cur) >= step) {
         usize i;
         u8 hit = 0;
@@ -12610,7 +12620,7 @@ static_noinline const u8 *sr_skip_ctn_blocks(const u8 *cur, const u8 *end,
             continue;
         }
 
-        /* prefix XOR marks bytes inside strings; on an escape, hand off */
+        /* prefix XOR marks bytes inside strings; stop on an escape */
         strings ^= strings << 1;
         strings ^= strings << 2;
         strings ^= strings << 4;
@@ -12643,11 +12653,10 @@ static_noinline const u8 *sr_skip_ctn_blocks(const u8 *cur, const u8 *end,
     return NULL;
 }
 
-/** Skip a container starting after the opening bracket.
-    `nest` is the number of open containers (at least 1). Both `]` and `}`
-    decrease `nest` without checking the type of the opening bracket.
-    Returns a pointer past the closing bracket when `nest` reaches 0,
-    or NULL if the window ends first. */
+/** Skip a container after its opening bracket.
+    `nest` is the open container count (>= 1); `]` and `}` both decrement
+    it without matching the opener. Returns the byte after the closing
+    bracket, or NULL if the window ends first. */
 const u8 *yyjson_impl_sr_skip_ctn_win(yyjson_sr *sr, const u8 *cur, u64 nest) {
     const u8 *end = sr->end;
 
@@ -12720,7 +12729,7 @@ bool yyjson_impl_sr_skip_more(yyjson_sr *sr, yyjson_sv *val) {
         sr->cur = sr->end;
         if (val) {
             val->len = (usize)((const char *)sr->cur - val->ptr);
-            if (!sr_check_len(sr, val->len, yyjson_sr_pos(sr) - val->len)) {
+            if (!sr_check_len(sr, val->len, yyjson_sr_get_pos(sr) - val->len)) {
                 return false;
             }
         }
@@ -12782,12 +12791,12 @@ yyjson_type yyjson_impl_sr_peek_type_slow(yyjson_sr *sr) {
                          YYJSON_TYPE_MASK);
 }
 
-bool yyjson_impl_sr_ctn_begin_slow(yyjson_sr *sr, u8 token) {
+bool yyjson_impl_sr_ctn_begin_slow(yyjson_sr *sr, u8 open) {
     if (sr_failed(sr)) return false;
     if (!yyjson_impl_sr_has_val(sr)) return sr_no_val(sr);
     if (!sr_skip_space(sr, NULL)) return_err(UNEXPECTED_END, MSG_NOT_END);
-    if (*sr->cur != token) {
-        return_err(UNEXPECTED_CHARACTER, token == '[' ?
+    if (*sr->cur != open) {
+        return_err(UNEXPECTED_CHARACTER, open == '[' ?
                    MSG_EXPECT("'['") : MSG_EXPECT("'{'"));
     }
     if (sr->depth >= sr->max_depth) return_err(DEPTH, MSG_DEPTH);
@@ -12798,7 +12807,7 @@ bool yyjson_impl_sr_ctn_begin_slow(yyjson_sr *sr, u8 token) {
         }
     }
     sr->cur++;
-    sr->ctn = (u8)(token + 2); /* `[` -> `]`, `{` -> `}` */
+    sr->ctn = (u8)(open + 2); /* `[` -> `]`, `{` -> `}` */
     *(sr->buf_end - ++sr->depth) = sr->ctn;
     sr->state = YYJSON_SR_STATE_NONE;
     return true;
@@ -12810,7 +12819,9 @@ bool yyjson_impl_sr_arr_next_slow(yyjson_sr *sr) {
     if (!sr->depth || sr->ctn != ']') {
         return_err(INVALID_PARAMETER, MSG_NOT_ARR);
     }
-    if (!sr_skip_unread(sr)) return false;
+    if (sr->state == YYJSON_SR_STATE_VAL) {
+        return yyjson_impl_sr_skip_from(sr) && yyjson_sr_arr_next(sr);
+    }
     if (!sr_skip_space(sr, NULL)) {
         return_err(UNEXPECTED_END, MSG_ARR_OPEN);
     }
@@ -12834,11 +12845,11 @@ bool yyjson_impl_sr_arr_next_slow(yyjson_sr *sr) {
     return true;
 }
 
-bool yyjson_impl_sr_ctn_end_slow(yyjson_sr *sr, u8 token) {
+bool yyjson_impl_sr_ctn_end_slow(yyjson_sr *sr, u8 close) {
     const u8 *next;
     if (unlikely(sr_failed(sr))) return false;
-    if (unlikely(!sr->depth || sr->ctn != token)) {
-        return_err(INVALID_PARAMETER, token == ']' ? MSG_NOT_ARR : MSG_NOT_OBJ);
+    if (unlikely(!sr->depth || sr->ctn != close)) {
+        return_err(INVALID_PARAMETER, close == ']' ? MSG_NOT_ARR : MSG_NOT_OBJ);
     }
     next = yyjson_impl_sr_skip_ctn_win(sr, sr->cur, 1);
     if (likely(next)) {
@@ -12847,10 +12858,10 @@ bool yyjson_impl_sr_ctn_end_slow(yyjson_sr *sr, u8 token) {
         sr->cur = sr->end;
         if (unlikely(!yyjson_impl_sr_skip_more(sr, NULL))) return false;
     }
-    if (unlikely(sr->cur[-1] != token)) {
-        const char *msg = token == ']' ? MSG_EXPECT("']'") : MSG_EXPECT("'}'");
+    if (unlikely(sr->cur[-1] != close)) {
+        const char *msg = close == ']' ? MSG_EXPECT("']'") : MSG_EXPECT("'}'");
         return sr_set_err_at(sr, YYJSON_READ_ERROR_UNEXPECTED_CHARACTER,
-                             msg, yyjson_sr_pos(sr) - 1);
+                             msg, yyjson_sr_get_pos(sr) - 1);
     }
     sr->depth--;
     sr->ctn = sr->depth ? *(sr->buf_end - sr->depth) : 0;
@@ -12861,6 +12872,9 @@ bool yyjson_impl_sr_ctn_end_slow(yyjson_sr *sr, u8 token) {
 bool yyjson_impl_sr_obj_next_slow(yyjson_sr *sr, yyjson_sv *key) {
     if (unlikely(!sr || sr_failed(sr))) return false;
     if (unlikely(!key)) return_err(INVALID_PARAMETER, MSG_NULL("key"));
+    if (sr->state == YYJSON_SR_STATE_VAL && sr->ctn == '}') {
+        return yyjson_impl_sr_skip_from(sr) && yyjson_sr_obj_next(sr, key);
+    }
     return sr_obj_ready(sr) && sr_obj_next(sr, key);
 }
 
@@ -12887,7 +12901,7 @@ static_noinline yyjson_sv sr_read_str_slow(yyjson_sr *sr,
     if (unlikely(*sr->cur != '"')) {
         return_err_val(UNEXPECTED_CHARACTER, MSG_EXPECT("a string"), empty);
     }
-    pos = yyjson_sr_pos(sr);
+    pos = yyjson_sr_get_pos(sr);
     str.ptr = (const char *)++sr->cur;
     str.len = prefix_end ? (usize)(prefix_end - sr->cur) : 0;
     sr->cur += str.len;
@@ -13015,7 +13029,7 @@ static_noinline yyjson_sv sr_read_str_slow(yyjson_sr *sr,
         sr->cur = src;
         if (!sr_refill(sr, &str)) {
             if (sr_failed(sr)) return empty;
-            /* at EOF, let the decoder diagnose partial Unicode sequences */
+            /* at EOF, let the decoder report partial Unicode sequences */
             if (sr->cur == sr->end ||
                 (*sr->cur == '\\' && sr->cur + 1 == sr->end)) {
                 return_err_val(UNEXPECTED_END, MSG_STR_END, empty);
@@ -13061,15 +13075,15 @@ const u8 *yyjson_impl_sr_parse_real_fast(const u8 *cur, f64 *out) {
     (void)out;
     return NULL;
 #else
-    const usize max_digits = sizeof(usize) == 4 ? 9 : 15;
-    const bool neg = (*cur == '-');
+    usize max_digits = sizeof(usize) == 4 ? 9 : 15;
+    bool neg = (*cur == '-');
     const u8 *start = cur + neg;
     const u8 *p = start;
     usize sig = (u8)(*p++ - '0');
     usize frac = 0;
     u8 d;
 
-    /* count digits once at the end; any unsigned wrap is discarded below */
+    /* check total digit count at the end; any wrap is discarded */
     if (likely(sig == 0)) {
         start++; /* exclude the leading zero in 0.xxx */
     } else {
@@ -13210,7 +13224,7 @@ bool yyjson_impl_sr_obj_find_req(yyjson_sr *sr, const char *key,
                                  usize key_len) {
     if (likely(yyjson_sr_obj_findn(sr, key, key_len))) return true;
     if (!sr_failed(sr)) {
-        return_err(UNEXPECTED_CONTENT,
+        return_err(KEY_NOT_FOUND,
                    "key not found in the rest of the object");
     }
     return false;
@@ -13245,7 +13259,7 @@ static_noinline bool sr_read_lit_slow(yyjson_sr *sr, yyjson_type type) {
         left = (usize)(sr->end - sr->cur);
         if (left > len || memcmp(sr->cur, lit, left)) break;
         if (left == len && len > sr->max_val_len) {
-            return sr_check_len(sr, len, yyjson_sr_pos(sr));
+            return sr_check_len(sr, len, yyjson_sr_get_pos(sr));
         }
         if (!sr_refill(sr, NULL)) break;
     }
@@ -13253,7 +13267,7 @@ static_noinline bool sr_read_lit_slow(yyjson_sr *sr, yyjson_type type) {
     cur = sr->cur;
     left = (usize)(sr->end - cur);
     if (left < len || memcmp(cur, lit, len)) goto fail_lit;
-    if (!sr_check_len(sr, len, yyjson_sr_pos(sr))) return false;
+    if (!sr_check_len(sr, len, yyjson_sr_get_pos(sr))) return false;
     if (!sr_atom_end(sr, cur[len]) || (left == len && !sr->eof)) goto fail_lit;
     sr->cur = cur + len;
     sr->state = YYJSON_SR_STATE_DONE;
@@ -13710,12 +13724,11 @@ static bool sw_write_str_rest(yyjson_sw *sw, const char *str, usize len) {
     const char_enc_type *enc_table = get_enc_table_with_flag(sw->flg);
     const u8 *hex_table = get_hex_table_with_flag(sw->flg);
     const u8 *src = (const u8 *)str;
-    const bool esc = (sw->flg & YYJSON_WRITE_ESCAPE_UNICODE) != 0;
-    const bool inv = has_wflag(sw->flg, YYJSON_WRITE_ALLOW_INVALID_UNICODE,
-                               true);
+    bool esc = (sw->flg & YYJSON_WRITE_ESCAPE_UNICODE) != 0;
+    bool inv = has_wflag(sw->flg, YYJSON_WRITE_ALLOW_INVALID_UNICODE, true);
     /* true if worst-case encoded string and closing quote fit in the window */
-    const bool fits = len <= (USIZE_MAX - 1) / 6 &&
-                      len * 6 + 1 <= (usize)(sw->lim - sw->cur);
+    bool fits = len <= (USIZE_MAX - 1) / 6 &&
+                len * 6 + 1 <= (usize)(sw->lim - sw->cur);
     while (len) {
         const u8 *start = src;
         u8 *dst = sw->cur, *next;
@@ -13792,10 +13805,9 @@ static bool sw_write_str(yyjson_sw *sw, const char *str, usize len,
             (sw->write && need <= cap && sw_reserve(sw, need))) {
             const char_enc_type *enc_table = get_enc_table_with_flag(sw->flg);
             const u8 *hex_table = get_hex_table_with_flag(sw->flg);
-            const bool esc = (sw->flg & YYJSON_WRITE_ESCAPE_UNICODE) != 0;
-            const bool inv = has_wflag(sw->flg,
-                                       YYJSON_WRITE_ALLOW_INVALID_UNICODE,
-                                       true);
+            bool esc = (sw->flg & YYJSON_WRITE_ESCAPE_UNICODE) != 0;
+            bool inv = has_wflag(sw->flg, YYJSON_WRITE_ALLOW_INVALID_UNICODE,
+                                 true);
             u8 *end = write_str(sw->cur, esc, inv, (const u8 *)str, len,
                                 enc_table, hex_table);
             if (unlikely(!end)) return_err(INVALID_STRING, MSG_STR_UTF8);
@@ -13838,7 +13850,6 @@ static_inline u8 *sw_put_sint(u8 *cur, i64 val) {
     return write_u64(sign ? neg : pos, cur + sign);
 }
 
-/** Returns whether `val` is NaN or Infinity that must be rejected. */
 static_inline bool sw_reject_inf_or_nan(const yyjson_sw *sw, f64 val) {
     return (f64_is_inf(val) || f64_is_nan(val)) &&
            !(sw->flg & YYJSON_WRITE_INF_AND_NAN_AS_NULL);
@@ -14236,7 +14247,7 @@ bool yyjson_sw_finish(yyjson_sw *sw) {
 
 char *yyjson_sw_take(yyjson_sw *sw, usize *len) {
     usize got;
-    if (!yyjson_sw_data(sw, &got) || !sw->own) {
+    if (!yyjson_sw_get_data(sw, &got) || !sw->own) {
         if (len) *len = 0;
         return NULL;
     }

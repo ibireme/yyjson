@@ -543,7 +543,7 @@ static void test_sax_copy(void) {
             yy_assert(sax_run(cases[i].json, mode, cases[i].rflg, &wr_handler,
                               &sw, &ok) && ok);
             yy_assert(yyjson_sw_finish(&sw));
-            yy_assert(yyjson_sw_len(&sw) == len &&
+            yy_assert(yyjson_sw_get_len(&sw) == len &&
                       !memcmp(mem, cases[i].expect, len));
             yyjson_sw_free(&sw);
             free(mem);
@@ -556,7 +556,7 @@ static void test_sax_copy(void) {
             yy_assert(yyjson_sw_finish(&sw));
             {
                 usize dlen = 0;
-                const char *dat = yyjson_sw_data(&sw, &dlen);
+                const char *dat = yyjson_sw_get_data(&sw, &dlen);
                 yy_assert(dat != NULL && dlen == len &&
                           !memcmp(dat, cases[i].expect, len));
             }

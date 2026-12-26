@@ -27,9 +27,9 @@ typedef struct {
     char *dat;
     usize len;
     usize cap;
-} sink_t;
+} test_sink;
 
-static void sink_put(sink_t *s, const void *src, usize len) {
+static void sink_put(test_sink *s, const void *src, usize len) {
     if (s->len + len + 1 > s->cap) {
         usize cap = s->cap ? s->cap : 64;
         while (cap < s->len + len + 1) cap *= 2;
@@ -42,11 +42,11 @@ static void sink_put(sink_t *s, const void *src, usize len) {
     s->dat[s->len] = '\0';
 }
 
-static void sink_puts(sink_t *s, const char *str) {
+static void sink_puts(test_sink *s, const char *str) {
     sink_put(s, str, strlen(str));
 }
 
-static void sink_free(sink_t *s) {
+static void sink_free(test_sink *s) {
     free(s->dat);
     memset(s, 0, sizeof(*s));
 }
@@ -108,15 +108,15 @@ static char *dup_pad(const void *dat, usize len, usize pad) {
 typedef struct {
     char *mem;
     yyjson_alc alc;
-} pool_t;
+} test_pool;
 
-static void pool_init(pool_t *p, usize size, usize off) {
+static void pool_init(test_pool *p, usize size, usize off) {
     p->mem = (char *)malloc(size + 16);
     yy_assert(p->mem != NULL);
     yy_assert(yyjson_alc_pool_init(&p->alc, p->mem + off, size));
 }
 
-static void pool_free(pool_t *p) {
+static void pool_free(test_pool *p) {
     free(p->mem);
 }
 
@@ -162,10 +162,10 @@ typedef struct {
     usize len;
     usize pos; // callback read position
     usize chunk;
-} rd_t;
+} sr_reader;
 
 static usize rd_read(void *ctx, void *dst, usize cap) {
-    rd_t *r = (rd_t *)ctx;
+    sr_reader *r = (sr_reader *)ctx;
     usize n = r->len - r->pos;
     if (r->chunk && n > r->chunk) n = r->chunk;
     if (n > cap) n = cap;
@@ -174,7 +174,7 @@ static usize rd_read(void *ctx, void *dst, usize cap) {
     return n;
 }
 
-static bool rd_open(rd_t *r, src_mode m, const void *json, usize len,
+static bool rd_open(sr_reader *r, src_mode m, const void *json, usize len,
                     const yyjson_sr_opts *opts, const yyjson_alc *alc) {
     yyjson_sr_opts opt = {0};
     usize pad = m.kind == SRC_INSITU ? YYJSON_PADDING_SIZE : 0;
@@ -190,19 +190,19 @@ static bool rd_open(rd_t *r, src_mode m, const void *json, usize len,
     return yyjson_sr_init_mem(&r->sr, r->dat, len, &opt, alc);
 }
 
-static void rd_close(rd_t *r) {
+static void rd_close(sr_reader *r) {
     yyjson_sr_free(&r->sr);
     free(r->dat);
     r->dat = NULL;
 }
 
 // Opens a null-terminated `json` and expects init to succeed.
-static void rd_start_opts(rd_t *r, src_mode m, const char *json,
+static void rd_start_opts(sr_reader *r, src_mode m, const char *json,
                           const yyjson_sr_opts *opts) {
     yy_assert(rd_open(r, m, json, strlen(json), opts, NULL));
 }
 
-static void rd_start(rd_t *r, src_mode m, const char *json) {
+static void rd_start(sr_reader *r, src_mode m, const char *json) {
     yy_assert(rd_open(r, m, json, strlen(json), NULL, NULL));
 }
 
@@ -212,7 +212,7 @@ static void expect_err(yyjson_sr *sr, yyjson_read_code code) {
     yy_assertf(yyjson_sr_get_err(sr, &err) == code, "error %d (%s), expect %d",
                (int)err.code, err.msg ? err.msg : "?", (int)code);
     yy_assert(err.code == code && err.msg != NULL);
-    yy_assert(err.pos == yyjson_sr_pos(sr));
+    yy_assert(err.pos == yyjson_sr_get_pos(sr));
 }
 
 static void expect_ok(yyjson_sr *sr) {
@@ -245,7 +245,7 @@ static void expect_key(yyjson_sr *sr, const char *key) {
 // Renders the current value in a compact text form, for comparison:
 //   uint/sint "12" "-3", real "0.5" "2.0", raw "<12>", string "\"..\""
 //   with `\` as `\\` and bytes outside 0x20~0x7E as `\xHH`.
-static void dump_str(sink_t *out, yyjson_sv sv) {
+static void dump_str(test_sink *out, yyjson_sv sv) {
     static const char hex[] = "0123456789ABCDEF";
     usize i;
     yy_assert(sv.ptr != NULL);
@@ -264,7 +264,7 @@ static void dump_str(sink_t *out, yyjson_sv sv) {
     sink_puts(out, "\"");
 }
 
-static bool dump_val(yyjson_sr *sr, sink_t *out) {
+static bool dump_val(yyjson_sr *sr, test_sink *out) {
     char tmp[64];
     yyjson_sv sv;
     yyjson_val val;
@@ -338,7 +338,7 @@ static bool dump_val(yyjson_sr *sr, sink_t *out) {
 }
 
 // Dumps a whole document. Returns false if it cannot be read.
-static bool dump_doc(yyjson_sr *sr, sink_t *out) {
+static bool dump_doc(yyjson_sr *sr, test_sink *out) {
     return dump_val(sr, out) && yyjson_sr_finish(sr);
 }
 
@@ -369,8 +369,8 @@ static void check_dump_flg(const char *json, yyjson_read_flag flg,
     usize len = strlen(json);
     bool ok = SR_DEPTH_OK(json_depth_n(json, len));
     each_mode(m) {
-        rd_t r;
-        sink_t out = {0};
+        sr_reader r;
+        test_sink out = {0};
         yy_assert(rd_open(&r, *m, json, len,
                   &(yyjson_sr_opts){ flg, 0, 0, 0 }, NULL));
         if (ok) {
@@ -398,8 +398,8 @@ static void check_bad_n(const char *json, usize len, yyjson_read_flag flg,
     yyjson_read_code first = 0;
     bool allow_depth = !SR_DEPTH_OK(json_depth_n(json, len));
     each_mode(m) {
-        rd_t r;
-        sink_t out = {0};
+        sr_reader r;
+        test_sink out = {0};
         yyjson_read_err err;
         yy_assert(rd_open(&r, *m, json, len, &(yyjson_sr_opts){ flg, 0, 0, 0 }, NULL));
         yy_assertf(!dump_doc(&r.sr, &out), "should fail: %s", json);
@@ -416,7 +416,7 @@ static void check_bad_n(const char *json, usize len, yyjson_read_flag flg,
                    "%s: mode %d differs: code %d pos %zu, first %d %zu", json,
                    (int)(m - src_modes), (int)err.code, (usize)err.pos,
                    (int)first, pos);
-        yy_assert(yyjson_sr_pos(&r.sr) == pos);
+        yy_assert(yyjson_sr_get_pos(&r.sr) == pos);
         sink_free(&out);
         rd_close(&r);
     }
@@ -494,9 +494,9 @@ static void test_sr_init(void) {
         yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
         yy_assert(err.msg != NULL && err.pos == 0);
     }
-    yy_assert(yyjson_sr_pos(NULL) == 0);
-    yy_assert(yyjson_sr_ctn_type(NULL) == YYJSON_TYPE_NONE);
-    yy_assert(yyjson_sr_depth(NULL) == 0);
+    yy_assert(yyjson_sr_get_pos(NULL) == 0);
+    yy_assert(yyjson_sr_get_ctn_type(NULL) == YYJSON_TYPE_NONE);
+    yy_assert(yyjson_sr_get_depth(NULL) == 0);
     yyjson_sr_free(NULL);
 
     // bad arguments leave a handle that fails, and can be freed
@@ -531,8 +531,8 @@ static void test_sr_reuse(void) {
     static const char json[] = "{\"k\":1}";
     yyjson_sr sr = {0};
     src_mode modes[3] = { src_modes[0], src_modes[1], src_modes[3] };
-    rd_t r;
-    sink_t out = {0};
+    sr_reader r;
+    test_sink out = {0};
     usize i, j;
 
     for (i = 0; i < 2; i++) {
@@ -674,7 +674,7 @@ static void test_sr_numbers(void) {
                 // big integers are checked as integers, not as doubles
                 if (type == 2 && !c->r_ok && (c->u_ok || c->s_ok)) continue;
                 each_mode(m) {
-                    rd_t r;
+                    sr_reader r;
                     yyjson_sr *sr = &r.sr;
                     rd_start(&r, *m, json);
                     if (form) {
@@ -707,7 +707,7 @@ static void test_sr_numbers(void) {
                         yy_assert(yyjson_sr_finish(sr));
                     } else {
                         expect_err(sr, YYJSON_READ_ERROR_INVALID_NUMBER);
-                        yy_assert(yyjson_sr_pos(sr) == (form ? 3 : 0));
+                        yy_assert(yyjson_sr_get_pos(sr) == (form ? 3 : 0));
                     }
                     rd_close(&r);
                 }
@@ -719,7 +719,7 @@ static void test_sr_numbers(void) {
 // Each number kind reads as a standalone value.
 static void test_sr_num_val(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_val v;
         rd_start(&r, *m, "[1,-1,0.5,2.0,\"s\",true,null]");
@@ -753,7 +753,7 @@ static void test_sr_num_val(void) {
 
 static void test_sr_literals(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         rd_start(&r, *m, "[true,false,null,true]");
         yy_assert(yyjson_sr_arr_begin(sr));
@@ -819,7 +819,7 @@ static void test_sr_raw(void) {
     usize i;
     for (i = 0; i < yy_nelems(cases); i++) {
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             yyjson_sv sv;
             rd_start(&r, *m, cases[i].json);
@@ -832,7 +832,7 @@ static void test_sr_raw(void) {
     }
     // inside containers, mixed with typed reads
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv sv;
         rd_start(&r, *m, "{\"a\":[1,{}],\"b\":2}");
@@ -876,7 +876,7 @@ static void test_sr_strings(void) {
     json[len++] = '"';
     json[len++] = ']';
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yy_assert(rd_open(&r, *m, json, len, NULL, NULL));
         yy_assert(yyjson_sr_arr_begin(sr));
@@ -898,7 +898,7 @@ static void test_sr_strings(void) {
     memcpy(json + len, "\":0}", 4);
     len += 4;
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv key;
         yy_assert(rd_open(&r, *m, json, len, NULL, NULL));
@@ -917,7 +917,7 @@ static void test_sr_strings(void) {
 
 static void test_sr_str_edge(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv sv, key;
 
@@ -1005,7 +1005,7 @@ static void test_sr_surrogate(void) {
     usize i;
     for (i = 0; i < yy_nelems(cases); i++) {
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             yyjson_read_err err;
             rd_start(&r, *m, cases[i].json);
@@ -1049,13 +1049,13 @@ static void test_sr_utf8_bad(void) {
     // report source offset even after decoding escapes and refill
     each_mode(m) {
         const char json[] = "{\"\\u0061\xe4\xb8\xad\xff\":0}";
-        rd_t r;
+        sr_reader r;
         yyjson_sv key;
         rd_start(&r, *m, json);
         yy_assert(yyjson_sr_obj_begin(&r.sr));
         yy_assert(!yyjson_sr_obj_next(&r.sr, &key));
         expect_err(&r.sr, YYJSON_READ_ERROR_INVALID_STRING);
-        yy_assert(yyjson_sr_pos(&r.sr) == 11 && r.sr.err.pos == 11);
+        yy_assert(yyjson_sr_get_pos(&r.sr) == 11 && r.sr.err.pos == 11);
         rd_close(&r);
     }
 #endif
@@ -1073,7 +1073,8 @@ static void test_sr_utf8_bad(void) {
     YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_INF_AND_NAN | \
     YYJSON_READ_ALLOW_BOM | YYJSON_READ_ALLOW_EXT_NUMBER | \
     YYJSON_READ_ALLOW_EXT_ESCAPE | YYJSON_READ_ALLOW_EXT_WHITESPACE | \
-    YYJSON_READ_ALLOW_SINGLE_QUOTED_STR | YYJSON_READ_ALLOW_UNQUOTED_KEY)
+    YYJSON_READ_ALLOW_SINGLE_QUOTED_STR | YYJSON_READ_ALLOW_UNQUOTED_KEY | \
+    YYJSON_READ_ALLOW_UNESCAPED_CTRL)
 
 static void test_sr_flags(void) {
     static const char big[] = "[0,-1,0.5,2.0,18446744073709551615,1e999]";
@@ -1088,7 +1089,7 @@ static void test_sr_flags(void) {
                    "[<0>,<-1>,<0.5>,<2.0>,<18446744073709551615>,<1e999>]");
     // only read_num and read_scalar see the flags, typed reads do not
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yy_assert(rd_open(&r, *m, "[7,0.5,\"s\"]", 11,
                   &(yyjson_sr_opts){ YYJSON_READ_NUMBER_AS_RAW, 0, 0, 0 }, NULL));
@@ -1111,7 +1112,7 @@ static void test_sr_flags_ignored(void) {
         "[1,]", "{\"a\":1,}", "[1/*c*/]", "[1//c\n]", "[NaN]", "[Infinity]",
         "[-Infinity]", "[.5]", "[+1]", "[0x1F]", "[1.]", "['a']", "{a:1}",
         "[\"\\x41\"]", "[\"\\'\"]", "[\v1]", "\xef\xbb\xbf[]",
-        "[1] 2", "[1]]", "{'a':1}",
+        "[\"a\tb\"]", "[1] 2", "[1]]", "{'a':1}",
     };
     usize i;
     for (i = 0; i < yy_nelems(bad); i++) {
@@ -1139,7 +1140,7 @@ static void test_sr_utf8_allow(void) {
                  seqs[i], seqs[i]);
         snprintf(json3, sizeof(json3), "{\"%s\":0,\"a\":1}", seqs[i]);
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             yyjson_sv sv, key;
             yy_assert(rd_open(&r, *m, json, strlen(json),
@@ -1204,7 +1205,7 @@ static void test_sr_utf8_allow(void) {
             char kbuf[3] = { 'k', c, '2' };
 
             each_mode(m) {
-                rd_t r;
+                sr_reader r;
                 yyjson_sr *sr = &r.sr;
                 yyjson_sv key;
 
@@ -1257,7 +1258,7 @@ static void test_sr_utf8_allow(void) {
                         YYJSON_READ_ALLOW_INVALID_UNICODE, 0, lim, 0
                     };
                     each_mode(m) {
-                        rd_t r;
+                        sr_reader r;
                         yyjson_sr *sr = &r.sr;
                         yy_assert(rd_open(&r, *m, jval, sizeof(jval),
                                           &lim_opts, NULL));
@@ -1265,7 +1266,7 @@ static void test_sr_utf8_allow(void) {
                                   yyjson_sr_arr_next(sr));
                         yy_assert(!yyjson_sr_read_str(sr).ptr);
                         expect_err(sr, YYJSON_READ_ERROR_VALUE_LENGTH);
-                        yy_assert(yyjson_sr_pos(sr) == 1);
+                        yy_assert(yyjson_sr_get_pos(sr) == 1);
                         rd_close(&r);
                     }
                 }
@@ -1313,10 +1314,10 @@ static void test_sr_peek(void) {
     usize i;
     for (i = 0; i < yy_nelems(cases); i++) {
         char json[64];
-        // after whitespace, which a small chunk cuts
+        // leading whitespace
         snprintf(json, sizeof(json), " \n\t  %s", cases[i].json);
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             rd_start(&r, *m, json);
             yy_assert(yyjson_sr_peek_type(sr) == cases[i].type);
@@ -1326,7 +1327,7 @@ static void test_sr_peek(void) {
         }
     }
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         // peek only reports the current value
         rd_start(&r, *m, "[ 1 , \"s\" ]");
@@ -1358,7 +1359,7 @@ static void test_sr_peek(void) {
 
 static void test_sr_find(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv sv;
 
@@ -1481,7 +1482,7 @@ static void test_sr_find_fast(void) {
         "whitespace_nl", "whitespace_tab", "whitespace_cr",
         "whitespace_mix", "tail",
     };
-    sink_t json = {0};
+    test_sink json = {0};
     usize i, chunk;
     sink_puts(&json, "{");
     for (i = 0; i < yy_nelems(members); i++) {
@@ -1492,7 +1493,7 @@ static void test_sr_find_fast(void) {
 
     for (chunk = 0; chunk <= json.len + 1; chunk++) {
         src_mode mode = { chunk ? SRC_CB : SRC_MEM, chunk };
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yy_assert(rd_open(&r, mode, json.dat, json.len, NULL, NULL));
         yy_assert(yyjson_sr_obj_begin(sr));
@@ -1528,7 +1529,7 @@ static void test_sr_find_fast(void) {
 // Required-member helpers find and read a value in one call.
 static void test_sr_obj_read(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv sv;
 
@@ -1571,9 +1572,9 @@ static void test_sr_obj_read(void) {
         yy_assert(yyjson_sr_obj_begin(sr));
         yy_assert(yyjson_sr_obj_read_sint(sr, "f") == -6);
         yy_assert(yyjson_sr_obj_read_uint(sr, "a") == 0);
-        expect_err(sr, YYJSON_READ_ERROR_UNEXPECTED_CONTENT);
+        expect_err(sr, YYJSON_READ_ERROR_KEY_NOT_FOUND);
         expect_dead(sr);
-        expect_err(sr, YYJSON_READ_ERROR_UNEXPECTED_CONTENT);
+        expect_err(sr, YYJSON_READ_ERROR_KEY_NOT_FOUND);
         rd_close(&r);
 
         // a member of the wrong type is an error
@@ -1649,7 +1650,7 @@ static void test_sr_find_bad(void) {
     for (i = 0; i < yy_nelems(cases); i++) {
         for (fused = 0; fused < 2; fused++) {
             each_mode(m) {
-                rd_t r;
+                sr_reader r;
                 yyjson_sr *sr = &r.sr;
                 rd_start(&r, *m, cases[i].json);
                 yy_assert(yyjson_sr_obj_begin(sr));
@@ -1675,7 +1676,7 @@ static void test_sr_find_skip(void) {
         char json[256];
         snprintf(json, sizeof(json), "{\"skip\":%s,\"good\":7}", junk[i]);
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             rd_start(&r, *m, json);
             yy_assert(yyjson_sr_obj_begin(sr));
@@ -1701,7 +1702,7 @@ static void expect_no_val(yyjson_sr *sr) {
     yyjson_read_err err;
     expect_err(sr, YYJSON_READ_ERROR_INVALID_PARAMETER);
     yyjson_sr_get_err(sr, &err);
-    yy_assert(!strcmp(err.msg, "no current value, call next or find first"));
+    yy_assert(!strcmp(err.msg, "no current value"));
 }
 
 // Calls one of the functions that consume the current value.
@@ -1728,7 +1729,7 @@ static void test_sr_current(void) {
     usize which;
     for (which = 0; which < 12; which++) {
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
 
             // a value was read
@@ -1756,7 +1757,7 @@ static void test_sr_current(void) {
         }
     }
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         // consumed twice
         rd_start(&r, *m, "1");
@@ -1786,7 +1787,7 @@ static void test_sr_empty(void) {
     usize i, which;
     for (which = 0; which < 12; which++) {
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             for (i = 0; i < yy_nelems(ends); i++) {
                 rd_start(&r, *m, ends[i]);
                 consume(&r.sr, which);
@@ -1808,7 +1809,7 @@ static void test_sr_misuse(void) {
     usize which;
     for (which = 0; which < 6; which++) {
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             yyjson_sv key;
             // first four are outside any container; the rest are in the
@@ -1831,7 +1832,7 @@ static void test_sr_misuse(void) {
 // An unconsumed value is skipped when the reader moves on.
 static void test_sr_move_on(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv key;
 
@@ -1920,22 +1921,22 @@ static void test_sr_pos(void) {
     json[len] = '\0';
 
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yy_assert(rd_open(&r, *m, json, len, NULL, NULL));
-        yy_assert(yyjson_sr_pos(sr) == 0);
+        yy_assert(yyjson_sr_get_pos(sr) == 0);
         yy_assert(yyjson_sr_arr_begin(sr));
-        yy_assert(yyjson_sr_pos(sr) == 1);
+        yy_assert(yyjson_sr_get_pos(sr) == 1);
         for (i = 0; i < count; i++) {
             yy_assert(yyjson_sr_arr_next(sr));
-            yy_assert(yyjson_sr_pos(sr) == 1 + i * stride);
+            yy_assert(yyjson_sr_get_pos(sr) == 1 + i * stride);
             yy_assert(yyjson_sr_read_str(sr).len == 12);
-            yy_assert(yyjson_sr_pos(sr) == 1 + i * stride + 14);
+            yy_assert(yyjson_sr_get_pos(sr) == 1 + i * stride + 14);
         }
         yy_assert(!yyjson_sr_arr_next(sr));
         yy_assert(yyjson_sr_arr_end(sr));
         yy_assert(yyjson_sr_finish(sr));
-        yy_assert(yyjson_sr_pos(sr) == len);
+        yy_assert(yyjson_sr_get_pos(sr) == len);
         rd_close(&r);
     }
 
@@ -1943,7 +1944,7 @@ static void test_sr_pos(void) {
     i = (count - 1) * stride + 1;
     json[i] = '#';
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_read_err err;
         yy_assert(rd_open(&r, *m, json, len, NULL, NULL));
@@ -1953,14 +1954,14 @@ static void test_sr_pos(void) {
         }
         yy_assert(yyjson_sr_get_err(sr, &err) != YYJSON_READ_SUCCESS);
         yy_assert(err.pos == i);
-        yy_assert(yyjson_sr_pos(sr) == i);
+        yy_assert(yyjson_sr_get_pos(sr) == i);
         rd_close(&r);
     }
 }
 
 static void test_sr_depth(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv key;
 
@@ -1968,38 +1969,38 @@ static void test_sr_depth(void) {
         // not entered yet does not count
         if (SR_DEPTH_OK(3)) {
             rd_start(&r, *m, "{\"a\":[1,[2]],\"b\":{}}");
-            yy_assert(yyjson_sr_depth(sr) == 0);
-            yy_assert(yyjson_sr_ctn_type(sr) == YYJSON_TYPE_NONE);
+            yy_assert(yyjson_sr_get_depth(sr) == 0);
+            yy_assert(yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_NONE);
             yy_assert(yyjson_sr_obj_begin(sr));
             yy_assert(yyjson_sr_peek_type(sr) == YYJSON_TYPE_NONE);
-            yy_assert(yyjson_sr_depth(sr) == 1);
+            yy_assert(yyjson_sr_get_depth(sr) == 1);
             yy_assert(yyjson_sr_obj_find(sr, "a"));
-            yy_assert(yyjson_sr_ctn_type(sr) == YYJSON_TYPE_OBJ);
-            yy_assert(yyjson_sr_depth(sr) == 1);
+            yy_assert(yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_OBJ);
+            yy_assert(yyjson_sr_get_depth(sr) == 1);
             yy_assert(yyjson_sr_arr_begin(sr));
-            yy_assert(yyjson_sr_depth(sr) == 2);
-            yy_assert(yyjson_sr_ctn_type(sr) == YYJSON_TYPE_ARR);
+            yy_assert(yyjson_sr_get_depth(sr) == 2);
+            yy_assert(yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_ARR);
             yy_assert(yyjson_sr_arr_next(sr));
             yy_assert(yyjson_sr_read_uint(sr) == 1);
-            yy_assert(yyjson_sr_depth(sr) == 2);
+            yy_assert(yyjson_sr_get_depth(sr) == 2);
             yy_assert(yyjson_sr_arr_next(sr));
             yy_assert(yyjson_sr_arr_begin(sr));
-            yy_assert(yyjson_sr_depth(sr) == 3);
+            yy_assert(yyjson_sr_get_depth(sr) == 3);
             yy_assert(yyjson_sr_arr_end(sr));
-            yy_assert(yyjson_sr_depth(sr) == 2);
+            yy_assert(yyjson_sr_get_depth(sr) == 2);
             yy_assert(yyjson_sr_arr_end(sr));
-            yy_assert(yyjson_sr_depth(sr) == 1);
+            yy_assert(yyjson_sr_get_depth(sr) == 1);
             yy_assert(yyjson_sr_obj_next(sr, &key));
-            yy_assert(yyjson_sr_ctn_type(sr) == YYJSON_TYPE_OBJ);
+            yy_assert(yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_OBJ);
             yy_assert(yyjson_sr_obj_begin(sr));
-            yy_assert(yyjson_sr_depth(sr) == 2);
+            yy_assert(yyjson_sr_get_depth(sr) == 2);
             yy_assert(yyjson_sr_obj_end(sr));
-            yy_assert(yyjson_sr_depth(sr) == 1);
+            yy_assert(yyjson_sr_get_depth(sr) == 1);
             yy_assert(yyjson_sr_obj_end(sr));
-            yy_assert(yyjson_sr_depth(sr) == 0);
+            yy_assert(yyjson_sr_get_depth(sr) == 0);
             yy_assert(yyjson_sr_finish(sr));
-            yy_assert(yyjson_sr_ctn_type(sr) == YYJSON_TYPE_NONE);
-            yy_assert(yyjson_sr_depth(sr) == 0);
+            yy_assert(yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_NONE);
+            yy_assert(yyjson_sr_get_depth(sr) == 0);
             rd_close(&r);
         }
 
@@ -2008,8 +2009,8 @@ static void test_sr_depth(void) {
         yy_assert(yyjson_sr_arr_begin(sr));
         yy_assert(yyjson_sr_arr_next(sr));
         yy_assert(!yyjson_sr_obj_begin(sr));
-        yy_assert(yyjson_sr_ctn_type(sr) == YYJSON_TYPE_NONE);
-        yy_assert(yyjson_sr_depth(sr) == 1);
+        yy_assert(yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_NONE);
+        yy_assert(yyjson_sr_get_depth(sr) == 1);
         rd_close(&r);
     }
 }
@@ -2033,9 +2034,9 @@ static void test_sr_docs(void) {
     usize i;
     for (i = 0; i < yy_nelems(cases); i++) {
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
-            sink_t out = {0};
+            test_sink out = {0};
             yy_assert(rd_open(&r, *m, cases[i].json, strlen(cases[i].json), NULL, NULL));
             while (yyjson_sr_doc_next(sr)) {
                 if (out.len) sink_puts(&out, "|");
@@ -2055,7 +2056,7 @@ static void test_sr_docs(void) {
     each_mode(m) {
         usize raw, n;
         for (raw = 0; raw < 2; raw++) {
-            rd_t r;
+            sr_reader r;
             rd_start(&r, *m, joined);
             for (n = 0; n < yy_nelems(joined_roots); n++) {
                 yy_assert(yyjson_sr_doc_next(&r.sr));
@@ -2070,7 +2071,7 @@ static void test_sr_docs(void) {
         }
     }
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
 
         // doc_next is optional for the first root, skips the unread, and
@@ -2130,7 +2131,7 @@ static void test_sr_skip(void) {
     usize i;
     for (i = 0; i < yy_nelems(relaxed); i++) {
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             rd_start(&r, *m, relaxed[i]);
             yy_assert(yyjson_sr_skip_val(sr));
@@ -2141,7 +2142,7 @@ static void test_sr_skip(void) {
     }
     // strings end only at an unescaped quote
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         rd_start(&r, *m, "[\"\\\\\",\"\\\"]\",\"]\",\"[\",\"}\",\"{\",\"\\u005d\",1]");
         yy_assert(yyjson_sr_arr_begin(sr));
@@ -2163,7 +2164,7 @@ static void test_sr_skip(void) {
 
     // wrong closer fails when closing or skipping the rest of a container
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         rd_start(&r, *m, "[}");
         yy_assert(yyjson_sr_arr_begin(sr));
@@ -2175,14 +2176,14 @@ static void test_sr_skip(void) {
         yy_assert(yyjson_sr_arr_begin(sr));
         yy_assert(!yyjson_sr_arr_end(sr));
         expect_err(sr, YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
-        yy_assert(yyjson_sr_pos(sr) == r.len - 1);
+        yy_assert(yyjson_sr_get_pos(sr) == r.len - 1);
         rd_close(&r);
 
         rd_start(&r, *m, "{\"a\":[1],\"b\":2]");
         yy_assert(yyjson_sr_obj_begin(sr));
         yy_assert(!yyjson_sr_obj_end(sr));
         expect_err(sr, YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
-        yy_assert(yyjson_sr_pos(sr) == r.len - 1);
+        yy_assert(yyjson_sr_get_pos(sr) == r.len - 1);
         rd_close(&r);
     }
 }
@@ -2203,7 +2204,7 @@ static void test_sr_skip_nul(void) {
     for (i = 0; i < yy_nelems(cases); i++) {
         for (explicit_skip = 0; explicit_skip < 2; explicit_skip++) {
             each_mode(m) {
-                rd_t r;
+                sr_reader r;
                 yyjson_sr *sr = &r.sr;
                 yy_assert(rd_open(&r, *m, cases[i].dat, cases[i].len,
                                   NULL, NULL));
@@ -2249,13 +2250,13 @@ static void test_sr_skip_blocks(void) {
             memcpy(json + 10 + n, "\",42]", 6);
         }
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             rd_start(&r, *m, json);
             yy_assert(yyjson_sr_arr_begin(sr));
             yy_assert(yyjson_sr_arr_next(sr));
             yy_assert(yyjson_sr_skip_val(sr));
-            yy_assert(yyjson_sr_pos(sr) == strlen(json) - 4);
+            yy_assert(yyjson_sr_get_pos(sr) == strlen(json) - 4);
             yy_assert(yyjson_sr_arr_next(sr));
             yy_assert(yyjson_sr_read_uint(sr) == 42);
             yy_assert(yyjson_sr_arr_end(sr));
@@ -2265,7 +2266,7 @@ static void test_sr_skip_blocks(void) {
     }
     // backslash ends both the first 32-byte block and the first callback chunk
     {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         src_mode mode = { SRC_CB, 34 };
         rd_start(&r, mode, "[[\"012345678901234567890123456789\\\"]\"],42]");
@@ -2288,7 +2289,7 @@ static void test_sr_skip_blocks(void) {
         n += 40;
         json[n] = '\0';
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             yyjson_sr *sr = &r.sr;
             rd_start(&r, *m, json);
             yy_assert(yyjson_sr_arr_begin(sr));
@@ -2312,18 +2313,18 @@ static void test_sr_skip_deep(void) {
     memset(json, '[', depth);
     memset(json + depth, ']', depth);
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yy_assert(rd_open(&r, *m, json, len, &(yyjson_sr_opts){ 0, 1, 0, 0 },
                           NULL));
         yy_assert(yyjson_sr_skip_val(sr));
         yy_assert(yyjson_sr_finish(sr));
-        yy_assert(yyjson_sr_pos(sr) == len);
+        yy_assert(yyjson_sr_get_pos(sr) == len);
         rd_close(&r);
     }
     // resume skip_depth across the 32-bit boundary without a multi-GB input
     {
-        rd_t r;
+        sr_reader r;
         rd_start(&r, src_modes[0], "[[");
         yy_assert(!yyjson_impl_sr_skip_ctn_win(&r.sr, r.sr.cur, UINT32_MAX));
         yy_assert(r.sr.skip_depth == (u64)UINT32_MAX + 2);
@@ -2434,7 +2435,7 @@ static void test_sr_errors(void) {
 // even if the caller never reads the value.
 static void test_sr_missing_val(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv key;
 
@@ -2535,7 +2536,7 @@ static void test_sr_missing_val(void) {
 // Errors are sticky: subsequent calls fail without changing the first error.
 static void test_sr_sticky(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_read_err err1, err2;
         yyjson_sv key;
@@ -2548,12 +2549,12 @@ static void test_sr_sticky(void) {
         yy_assert(!yyjson_sr_arr_next(sr));
         yy_assert(yyjson_sr_get_err(sr, &err1) ==
                   YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
-        pos = yyjson_sr_pos(sr);
+        pos = yyjson_sr_get_pos(sr);
         yy_assert(pos == err1.pos && pos == 3);
         expect_dead(sr);
         yy_assert(yyjson_sr_get_err(sr, &err2) == err1.code);
         yy_assert(err2.msg == err1.msg && err2.pos == err1.pos);
-        yy_assert(yyjson_sr_pos(sr) == pos);
+        yy_assert(yyjson_sr_get_pos(sr) == pos);
         yy_assert(yyjson_sr_has_err(sr));
         rd_close(&r);
 
@@ -2563,8 +2564,8 @@ static void test_sr_sticky(void) {
         yy_assert(yyjson_sr_obj_next(sr, &key));
         (void)yyjson_sr_has_err(sr);
         (void)yyjson_sr_get_err(sr, &err1);
-        (void)yyjson_sr_pos(sr);
-        (void)yyjson_sr_depth(sr);
+        (void)yyjson_sr_get_pos(sr);
+        (void)yyjson_sr_get_depth(sr);
         yy_assert(yyjson_sv_equals(key, yyjson_sv_make("key", 3)));
         yy_assert(!yyjson_sv_equals(key, yyjson_sv_make("keys", 4)));
         yy_assert(!yyjson_sv_equals(yyjson_sv_make("", 0),
@@ -2591,10 +2592,10 @@ typedef struct {
     const char *dat;
     usize cut, pos;
     bool fail;
-} io_t;
+} sr_io;
 
 static usize io_read(void *ctx, void *dst, usize cap) {
-    io_t *io = (io_t *)ctx;
+    sr_io *io = (sr_io *)ctx;
     usize n = io->cut - io->pos;
     if (!n) return io->fail ? (usize)-1 : 0;
     if (n > 5) n = 5;
@@ -2621,10 +2622,37 @@ static void test_sr_io(void) {
         expect_err(&sr, YYJSON_READ_ERROR_STREAMING_IO);
         yyjson_sr_free(&sr);
     }
+    // STREAMING_IO reports the stream offset reached before the failed read
+    {
+        static const char *data[] = {
+            "tr", "false", "\"xy\\u00", "1.23", "      \"x\\n\\u00"
+        };
+        usize i, win, op;
+        for (win = 1; win <= 8; win++) {
+            yyjson_sr_opts opts = { 0, 0, 0, win };
+            for (i = 0; i < yy_nelems(data); i++) {
+                for (op = 0; op < 3; op++) {
+                    sr_io io = { data[i], strlen(data[i]), 0, true };
+                    yyjson_sr sr;
+                    yyjson_read_err err;
+                    yy_assert(yyjson_sr_init_cb(&sr, io_read, &io,
+                                                &opts, NULL));
+                    if (op == 0) (void)yyjson_sr_read_scalar(&sr);
+                    if (op == 1) (void)yyjson_sr_skip_val(&sr);
+                    if (op == 2) (void)yyjson_sr_read_raw(&sr);
+                    yy_assert(yyjson_sr_get_err(&sr, &err) ==
+                              YYJSON_READ_ERROR_STREAMING_IO);
+                    yy_assert(err.pos == io.cut &&
+                              yyjson_sr_get_pos(&sr) == io.cut);
+                    yyjson_sr_free(&sr);
+                }
+            }
+        }
+    }
     // an error before the first document is not the end of input
     {
         yyjson_sr sr;
-        io_t io = { " \n", 2, 0, true };
+        sr_io io = { " \n", 2, 0, true };
         yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, NULL, NULL));
         yy_assert(!yyjson_sr_doc_next(&sr));
         expect_err(&sr, YYJSON_READ_ERROR_STREAMING_IO);
@@ -2635,12 +2663,12 @@ static void test_sr_io(void) {
     {
         yyjson_sr sr;
         yyjson_sr_opts opts;
-        io_t io = { "tx", 2, 0, true };
+        sr_io io = { "tx", 2, 0, true };
         yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, NULL, NULL));
         yy_assert(!yyjson_sr_read_bool(&sr));
         expect_err(&sr, YYJSON_READ_ERROR_LITERAL);
         yyjson_sr_free(&sr);
-        io = (io_t){ "1", 1, 0, true };
+        io = (sr_io){ "1", 1, 0, true };
         yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, NULL, NULL));
         yy_assert(!yyjson_sr_read_null(&sr));
         expect_err(&sr, YYJSON_READ_ERROR_UNEXPECTED_CHARACTER);
@@ -2652,29 +2680,29 @@ static void test_sr_io(void) {
             };
             usize i;
             for (i = 0; i < yy_nelems(bad_esc); i++) {
-                io = (io_t){ bad_esc[i], strlen(bad_esc[i]), 0, true };
+                io = (sr_io){ bad_esc[i], strlen(bad_esc[i]), 0, true };
                 yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, NULL, NULL));
                 yy_assert(yyjson_sr_arr_begin(&sr));
                 yy_assert(yyjson_sr_arr_next(&sr));
                 yy_assert(!yyjson_sr_read_str(&sr).ptr);
                 expect_err(&sr, YYJSON_READ_ERROR_INVALID_STRING);
-                yy_assert(yyjson_sr_pos(&sr) == 2);
+                yy_assert(yyjson_sr_get_pos(&sr) == 2);
                 yyjson_sr_free(&sr);
             }
         }
         opts = (yyjson_sr_opts){ 0, 0, 3, 0 };
-        io = (io_t){ "true", 4, 0, true };
+        io = (sr_io){ "true", 4, 0, true };
         yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, &opts, NULL));
         yy_assert(!yyjson_sr_read_bool(&sr));
         expect_err(&sr, YYJSON_READ_ERROR_VALUE_LENGTH);
         yyjson_sr_free(&sr);
-        io = (io_t){ "null", 4, 0, true };
+        io = (sr_io){ "null", 4, 0, true };
         yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, &opts, NULL));
         yy_assert(!yyjson_sr_read_null(&sr));
         expect_err(&sr, YYJSON_READ_ERROR_VALUE_LENGTH);
         yyjson_sr_free(&sr);
         opts.max_val_len = 4;
-        io = (io_t){ "false", 5, 0, true };
+        io = (sr_io){ "false", 5, 0, true };
         yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, &opts, NULL));
         yy_assert(!yyjson_sr_read_bool(&sr));
         expect_err(&sr, YYJSON_READ_ERROR_VALUE_LENGTH);
@@ -2684,9 +2712,9 @@ static void test_sr_io(void) {
     for (cut = 0; cut <= len; cut++) {
         for (fail = 0; fail < 2; fail++) {
             yyjson_sr sr = {0};
-            sink_t out = {0};
+            test_sink out = {0};
             yyjson_read_code code;
-            io_t io = { json, cut, 0, fail != 0 };
+            sr_io io = { json, cut, 0, fail != 0 };
             yy_assert(yyjson_sr_init_cb(&sr, io_read, &io, NULL, NULL));
             if (dump_doc(&sr, &out)) {
                 yy_assert(cut == len && !strcmp(out.dat, dump));
@@ -2772,7 +2800,7 @@ static void test_sr_max_depth(void) {
                 char json[64];
                 usize len = nest_make(json, obj != 0, depth);
                 each_mode(m) {
-                    rd_t r;
+                    sr_reader r;
                     yyjson_sr *sr = &r.sr;
                     bool ok;
                     yy_assert(rd_open(&r, *m, json, len,
@@ -2784,7 +2812,7 @@ static void test_sr_max_depth(void) {
                     } else {
                         yy_assert(!ok);
                         expect_err(sr, YYJSON_READ_ERROR_DEPTH);
-                        yy_assert(yyjson_sr_depth(sr) == eff);
+                        yy_assert(yyjson_sr_get_depth(sr) == eff);
                     }
                     rd_close(&r);
                 }
@@ -2833,7 +2861,7 @@ static void test_sr_options(void) {
         yy_assert(nest_make(deep, false, depth) == depth * 2);
         for (i = 0; i < 2; i++) {
             each_mode(m) {
-                rd_t r;
+                sr_reader r;
                 opts = (yyjson_sr_opts){ 0, i ? SIZE_MAX : 0, 0, 0 };
                 yy_assert(rd_open(&r, *m, deep, depth * 2, &opts, NULL));
                 yy_assert(nest_arr(&r.sr, depth));
@@ -2893,15 +2921,15 @@ static void test_sr_max_val_len(void) {
                 snprintf(json, sizeof(json), "%s%s ", lead ? "  \n " : "",
                          cases[i].json);
                 each_mode(m) {
-                    rd_t r;
+                    sr_reader r;
                     yyjson_sr *sr = &r.sr;
-                    // one less than it needs, just enough, and enough
+                    // test max_val_len boundary
                     usize lim = cases[i].len + delta - 1;
                     rd_start_opts(&r, *m, json, &(yyjson_sr_opts){ 0, 0, lim, 0 });
                     if (delta == 0) {
                         yy_assert(!len_read(sr, cases[i].kind));
                         expect_err(sr, YYJSON_READ_ERROR_VALUE_LENGTH);
-                        yy_assert(yyjson_sr_pos(sr) == (lead ? 4 : 0));
+                        yy_assert(yyjson_sr_get_pos(sr) == (lead ? 4 : 0));
                     } else {
                         yy_assert(len_read(sr, cases[i].kind));
                         yy_assert(yyjson_sr_finish(sr));
@@ -2912,7 +2940,7 @@ static void test_sr_max_val_len(void) {
         }
     }
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sr_opts opts = { 0, 0, 3, 0 };
         // the length limit is checked before conversion
@@ -2920,7 +2948,7 @@ static void test_sr_max_val_len(void) {
         yy_assert(yyjson_sr_arr_begin(sr) && yyjson_sr_arr_next(sr));
         yyjson_sr_read_num(sr);
         expect_err(sr, YYJSON_READ_ERROR_VALUE_LENGTH);
-        yy_assert(yyjson_sr_pos(sr) == 1);
+        yy_assert(yyjson_sr_get_pos(sr) == 1);
         rd_close(&r);
         opts.max_val_len = 5;
         rd_start_opts(&r, *m, "1e999", &opts);
@@ -2942,10 +2970,10 @@ static void test_sr_max_val_len(void) {
     }
 }
 
-// Keys count too, the ones a search passes included. A value it skips does not.
+// Test max_val_len on inspected keys and skipped values.
 static void test_sr_max_val_len_obj(void) {
     each_mode(m) {
-        rd_t r;
+        sr_reader r;
         yyjson_sr *sr = &r.sr;
         yyjson_sv key;
         usize lim;
@@ -2961,7 +2989,7 @@ static void test_sr_max_val_len_obj(void) {
             } else {
                 yy_assert(!yyjson_sr_obj_read_uint(sr, "a"));
                 expect_err(sr, YYJSON_READ_ERROR_VALUE_LENGTH);
-                yy_assert(yyjson_sr_pos(sr) == (lim == 3 ? 1 : 14));
+                yy_assert(yyjson_sr_get_pos(sr) == (lim == 3 ? 1 : 14));
             }
             rd_close(&r);
         }
@@ -3029,7 +3057,7 @@ static void test_sr_max_val_len_long(void) {
         json[len++] = ' ';
         for (bound = 0; bound < 2; bound++) {
             each_mode(m) {
-                rd_t r;
+                sr_reader r;
                 yyjson_sr *sr = &r.sr;
                 yy_assert(rd_open(&r, *m, json, len,
                           &(yyjson_sr_opts){ 0, 0, vlen - 1 + bound, 0 }, NULL));
@@ -3040,7 +3068,7 @@ static void test_sr_max_val_len_long(void) {
                     yy_assert(yyjson_sr_finish(sr));
                 } else {
                     expect_err(sr, YYJSON_READ_ERROR_VALUE_LENGTH);
-                    yy_assert(yyjson_sr_pos(sr) == 0);
+                    yy_assert(yyjson_sr_get_pos(sr) == 0);
                 }
                 rd_close(&r);
             }
@@ -3052,10 +3080,10 @@ static void test_sr_max_val_len_long(void) {
 typedef struct {
     const char *dat;
     usize len, pos, max_cap, calls;
-} win_t;
+} sr_win;
 
 static usize win_read(void *ctx, void *dst, usize cap) {
-    win_t *w = (win_t *)ctx;
+    sr_win *w = (sr_win *)ctx;
     usize n = w->len - w->pos;
     w->calls++;
     if (cap > w->max_cap) w->max_cap = cap;
@@ -3084,7 +3112,7 @@ static void test_sr_win_size(void) {
     usize len = 0, i, w;
     yyjson_alc alc;
     yyjson_sr sr = {0};
-    win_t feed;
+    sr_win feed;
 
     yy_assert(json != NULL);
     json[len++] = '[';
@@ -3095,9 +3123,8 @@ static void test_sr_win_size(void) {
     memset(json + len, 0, YYJSON_PADDING_SIZE);
 
     for (w = 0; w < yy_nelems(wins); w++) {
-        // a callback is never asked for more, and is asked for the whole
-        // window when the buffer can grow
-        feed = (win_t){ json, len, 0, 0, 0 };
+        // check the maximum read size
+        feed = (sr_win){ json, len, 0, 0, 0 };
         yy_assert(yyjson_sr_init_cb(&sr, win_read, &feed,
                   &(yyjson_sr_opts){ 0, 0, 0, wins[w] }, NULL));
         win_check(&sr, count);
@@ -3111,7 +3138,7 @@ static void test_sr_win_size(void) {
         yyjson_sr_free(&sr);
 
         // a pool does not grow, so the window is only an upper bound
-        feed = (win_t){ json, len, 0, 0, 0 };
+        feed = (sr_win){ json, len, 0, 0, 0 };
         yy_assert(yyjson_alc_pool_init(&alc, pool, sizeof(pool)));
         yy_assert(yyjson_sr_init_cb(&sr, win_read, &feed,
                   &(yyjson_sr_opts){ 0, 0, 0, wins[w] }, &alc));
@@ -3121,7 +3148,7 @@ static void test_sr_win_size(void) {
     }
 
     // a value longer than the window is read in several steps
-    feed = (win_t){
+    feed = (sr_win){
         "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"", 42, 0, 0, 0
     };
     yy_assert(yyjson_sr_init_cb(&sr, win_read, &feed,
@@ -3145,7 +3172,7 @@ static void test_sr_win_size(void) {
         yyjson_sr_opts opts = {0};
         opts.win_size = (usize)1 << 20;
         test_alc_init(&alc, &ctx, NULL, 1, SIZE_MAX);
-        feed = (win_t){ json, len, 0, 0, 0 };
+        feed = (sr_win){ json, len, 0, 0, 0 };
         yy_assert(yyjson_sr_init_cb(&sr, win_read, &feed, &opts, &alc));
         yy_assert(ctx.calls == 1);
         win_check(&sr, count);
@@ -3177,7 +3204,7 @@ static void test_sr_win_size(void) {
         memset(deep + depth, ' ', pad);
         deep[depth + pad] = '1';
         memset(deep + depth + pad + 1, ']', depth);
-        feed = (win_t){ deep, sizeof(deep), 0, 0, 0 };
+        feed = (sr_win){ deep, sizeof(deep), 0, 0, 0 };
         yy_assert(yyjson_sr_init_cb(&sr, win_read, &feed, &opts, NULL));
         for (i = 0; i < depth; i++) {
             yy_assert(yyjson_sr_arr_begin(&sr));
@@ -3202,21 +3229,21 @@ static void test_sr_win_size(void) {
  * MARK: - Pool
  *============================================================================*/
 
-// What a walk over a document sees, to compare one read with another.
+// Document walk record for comparing reads across modes.
 typedef struct {
     u64 hash;       // of every key, string, and scalar
     usize count;    // values and keys
     usize max_len;  // longest string, key, or raw scalar
     usize max_depth;
-} walk_t;
+} sr_walk;
 
-static void walk_mix(walk_t *w, const void *src, usize len) {
+static void walk_mix(sr_walk *w, const void *src, usize len) {
     const u8 *p = (const u8 *)src;
     while (len--) w->hash = (w->hash ^ *p++) * UINT64_C(1099511628211);
     w->hash = (w->hash ^ 0xFF) * UINT64_C(1099511628211);
 }
 
-static void walk_sv(walk_t *w, yyjson_sv sv) {
+static void walk_sv(sr_walk *w, yyjson_sv sv) {
     walk_mix(w, sv.ptr, sv.len);
     if (sv.len > w->max_len) w->max_len = sv.len;
     w->count++;
@@ -3224,7 +3251,7 @@ static void walk_sv(walk_t *w, yyjson_sv sv) {
 
 // Reads a whole document with no recursion, `raw` reads the scalars as raw.
 // Returns false on a read error, `w` is still valid for what was read.
-static bool walk_doc(yyjson_sr *sr, walk_t *w, bool raw) {
+static bool walk_doc(yyjson_sr *sr, sr_walk *w, bool raw) {
     u8 *stack = NULL;
     usize depth = 0, cap = 0;
     bool ok = false;
@@ -3304,10 +3331,10 @@ done:
 // Reads `json` with the largest value and depth it has, in a pool that has
 // exactly the guaranteed size. The limits are set to the same values or not.
 static void pool_check(const char *json, usize len, src_mode m, usize off,
-                       bool limits, const walk_t *ref) {
-    rd_t r;
-    pool_t pool;
-    walk_t w = {0};
+                       bool limits, const sr_walk *ref) {
+    sr_reader r;
+    test_pool pool;
+    sr_walk w = {0};
     usize val_len = ref->max_len ? ref->max_len : 1;
     yyjson_read_err err = {0};
     yyjson_sr_opts opts = {0};
@@ -3325,7 +3352,7 @@ static void pool_check(const char *json, usize len, src_mode m, usize off,
                    m.chunk, off, (int)limits);
     }
     yy_assert(w.hash == ref->hash && w.count == ref->count);
-    yy_assert(yyjson_sr_pos(&r.sr) == len);
+    yy_assert(yyjson_sr_get_pos(&r.sr) == len);
     rd_close(&r);
     pool_free(&pool);
 }
@@ -3344,8 +3371,8 @@ static const src_mode pool_modes[] = {
 // Measures `json` with an ordinary read, then reads it in the exact pools.
 // A raw read measures the length of numbers and literals too.
 static void pool_sweep(const char *json, usize len, usize offs) {
-    walk_t ref = {0}, raw = {0};
-    rd_t r;
+    sr_walk ref = {0}, raw = {0};
+    sr_reader r;
     usize off, i;
 
     if (!SR_DEPTH_OK(json_depth_n(json, len))) return;
@@ -3366,8 +3393,7 @@ static void pool_sweep(const char *json, usize len, usize offs) {
     }
 }
 
-// Spaces everywhere between the tokens, one more each time. The refill is
-// cut at every position of the document.
+// Sweep whitespace lengths between tokens across refill boundaries.
 static void test_sr_pool_space(void) {
     static const char tpl[] =
         "{~\"k1\"~:~[~1~,~-0.5~,~\"s\\n\"~,~true~,~null~]~,~\"k2\"~:~{~"
@@ -3476,7 +3502,7 @@ static void test_sr_pool_limit(void) {
         for (depth = 0; depth < 400; depth += 3) {
             const char *tok = toks[t];
             usize tlen = strlen(tok), len = 0;
-            char *json = (char *)malloc(depth * 2 + tlen + 4);
+            char *json = (char *)malloc(depth * 2 + tlen);
             yy_assert(json != NULL);
             memset(json, '[', depth);
             len = depth;
@@ -3485,9 +3511,9 @@ static void test_sr_pool_limit(void) {
             memset(json + len, ']', depth);
             len += depth;
             each_mode(m) {
-                rd_t r;
-                pool_t pool;
-                walk_t w = {0};
+                sr_reader r;
+                test_pool pool;
+                sr_walk w = {0};
                 pool_init(&pool, YYJSON_SR_POOL_SIZE_MIN, ok % 16);
                 yy_assert(rd_open(&r, *m, json, len, NULL, &pool.alc));
                 if (walk_doc(&r.sr, &w, false)) {
@@ -3518,8 +3544,8 @@ static void test_sr_pool_small(void) {
     len += 15000;
     json[len++] = '"';
     each_mode(m) {
-        rd_t r;
-        pool_t pool;
+        sr_reader r;
+        test_pool pool;
         pool_init(&pool, 4096, 0);
         yy_assert(rd_open(&r, *m, json, len, NULL, &pool.alc));
         if (m->kind == SRC_INSITU) { // the string stays in the input
@@ -3563,10 +3589,10 @@ static void test_sr_alloc_budget(void) {
         len += n;
 
         each_mode(m) {
-            rd_t r;
+            sr_reader r;
             test_alc ctx;
             yyjson_alc alc;
-            walk_t w = {0};
+            sr_walk w = {0};
             usize budget = i ? 131072 : 65536;
             if (m->kind == SRC_CB) budget *= 2;
             test_alc_init(&alc, &ctx, NULL, SIZE_MAX, budget);
@@ -3585,7 +3611,7 @@ static void test_sr_alloc_fail(void) {
     enum { depth = 3000, str = 40000 };
     char *json;
     usize len = 0, left, fails = 0;
-    walk_t ref = {0};
+    sr_walk ref = {0};
     if (!SR_DEPTH_OK(depth)) return;
     json = (char *)malloc(depth * 2 + str + 8);
     yy_assert(json != NULL);
@@ -3598,7 +3624,7 @@ static void test_sr_alloc_fail(void) {
     memset(json + len, ']', depth);
     len += depth;
     {
-        rd_t r;
+        sr_reader r;
         yy_assert(rd_open(&r, src_modes[1], json, len, NULL, NULL));
         yy_assert(walk_doc(&r.sr, &ref, false));
         rd_close(&r);
@@ -3607,10 +3633,10 @@ static void test_sr_alloc_fail(void) {
     each_mode(m) {
         bool done = false;
         for (left = 0; !done; left++) {
-            rd_t r;
+            sr_reader r;
             test_alc ctx;
             yyjson_alc alc;
-            walk_t w = {0};
+            sr_walk w = {0};
             test_alc_init(&alc, &ctx, NULL, left, SIZE_MAX);
             if (!rd_open(&r, *m, json, len, NULL, &alc)) {
                 yy_assert(yyjson_sr_get_err(&r.sr, NULL) ==
@@ -3639,8 +3665,8 @@ static void test_sr_alloc_wrapped(void) {
     yyjson_alc pool, alc;
     test_alc ctx;
     char *mem, *json;
-    rd_t r;
-    walk_t w = {0};
+    sr_reader r;
+    sr_walk w = {0};
     if (!SR_DEPTH_OK(depth)) return;
     mem = (char *)malloc(1 << 20);
     json = (char *)malloc(depth * 2);
@@ -3684,14 +3710,14 @@ static void test_sr_fp(void) {
             const char *prefix = pre ? "xxx\n" : "";
             usize pre_len = strlen(prefix);
             FILE *fp = yy_file_open(tmp_file_path, "w+b");
-            sink_t out = {0};
+            test_sink out = {0};
             yy_assert(fp != NULL);
             yy_assert(fwrite(prefix, 1, pre_len, fp) == pre_len);
             yy_assert(fwrite(json, 1, sizeof(json) - 1, fp) == sizeof(json) - 1);
             yy_assert(fseek(fp, (long)pre_len, SEEK_SET) == 0);
             yy_assert(yyjson_sr_init_fp(&sr, fp,
                       &(yyjson_sr_opts){ 0, 0, 0, wins[i] }, NULL));
-            yy_assert(yyjson_sr_pos(&sr) == 0);
+            yy_assert(yyjson_sr_get_pos(&sr) == 0);
             yy_assert(yyjson_sr_obj_begin(&sr));
             yy_assert(yyjson_sr_obj_find(&sr, "a"));
             if (SR_DEPTH_OK(2)) {
@@ -3706,7 +3732,7 @@ static void test_sr_fp(void) {
             yy_assert(yyjson_sr_read_real(&sr) == 0.5);
             yy_assert(yyjson_sr_obj_end(&sr));
             yy_assert(yyjson_sr_finish(&sr));
-            yy_assert(yyjson_sr_pos(&sr) == sizeof(json) - 1);
+            yy_assert(yyjson_sr_get_pos(&sr) == sizeof(json) - 1);
             yyjson_sr_free(&sr);
 
             // seek back and dump the full document

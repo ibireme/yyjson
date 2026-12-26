@@ -17,9 +17,9 @@ typedef struct {
     usize len;
     usize cap;
     usize max_chunk; // longest chunk seen
-} sink_t;
+} test_sink;
 
-static void sink_put(sink_t *s, const void *src, usize len) {
+static void sink_put(test_sink *s, const void *src, usize len) {
     if (s->len + len + 1 > s->cap) {
         usize cap = s->cap ? s->cap : 64;
         while (cap < s->len + len + 1) cap *= 2;
@@ -32,17 +32,17 @@ static void sink_put(sink_t *s, const void *src, usize len) {
     s->dat[s->len] = '\0';
 }
 
-static void sink_puts(sink_t *s, const char *str) {
+static void sink_puts(test_sink *s, const char *str) {
     sink_put(s, str, strlen(str));
 }
 
-static void sink_free(sink_t *s) {
+static void sink_free(test_sink *s) {
     free(s->dat);
     memset(s, 0, sizeof(*s));
 }
 
 static bool sink_write(void *ctx, const void *src, usize len) {
-    sink_t *s = (sink_t *)ctx;
+    test_sink *s = (test_sink *)ctx;
     if (len > s->max_chunk) s->max_chunk = len;
     sink_put(s, src, len);
     return true;
@@ -73,10 +73,10 @@ typedef struct {
     usize len;
     usize pos; // callback read position
     usize chunk;
-} rd_t;
+} sr_reader;
 
 static usize rd_read(void *ctx, void *dst, usize cap) {
-    rd_t *r = (rd_t *)ctx;
+    sr_reader *r = (sr_reader *)ctx;
     usize n = r->len - r->pos;
     if (r->chunk && n > r->chunk) n = r->chunk;
     if (n > cap) n = cap;
@@ -85,7 +85,7 @@ static usize rd_read(void *ctx, void *dst, usize cap) {
     return n;
 }
 
-static void rd_open(rd_t *r, src_mode m, const char *json, usize len,
+static void rd_open(sr_reader *r, src_mode m, const char *json, usize len,
                     yyjson_read_flag flg) {
     yyjson_sr_opts opts = { flg, 0, 0, 0 };
     usize pad = m.kind == SRC_INSITU ? YYJSON_PADDING_SIZE : 0;
@@ -104,7 +104,7 @@ static void rd_open(rd_t *r, src_mode m, const char *json, usize len,
     }
 }
 
-static void rd_close(rd_t *r) {
+static void rd_close(sr_reader *r) {
     yyjson_sr_free(&r->sr);
     free(r->dat);
 }
@@ -129,12 +129,12 @@ static const dst_mode dst_modes[] = {
 // Writer with its output buffer or callback sink.
 typedef struct {
     yyjson_sw sw;
-    sink_t out;
+    test_sink out;
     char *mem;
     dst_mode mode;
-} wr_t;
+} sw_writer;
 
-static void wr_open(wr_t *w, dst_mode m, yyjson_write_flag flg, usize cap) {
+static void wr_open(sw_writer *w, dst_mode m, yyjson_write_flag flg, usize cap) {
     yyjson_sw_opts opts = { flg, 0, m.kind == DST_CB ? m.win : 0 };
     memset(w, 0, sizeof(*w));
     w->mode = m;
@@ -149,27 +149,27 @@ static void wr_open(wr_t *w, dst_mode m, yyjson_write_flag flg, usize cap) {
     }
 }
 
-static void wr_close(wr_t *w) {
+static void wr_close(sw_writer *w) {
     yyjson_sw_free(&w->sw);
     sink_free(&w->out);
     free(w->mem);
 }
 
 // Returns the finished output buffer and length.
-static const char *wr_text(wr_t *w, usize *len) {
+static const char *wr_text(sw_writer *w, usize *len) {
     if (w->mode.kind == DST_BUF || w->mode.kind == DST_DYN) {
-        const char *dat = yyjson_sw_data(&w->sw, len);
-        yy_assert(dat != NULL && *len == yyjson_sw_len(&w->sw));
+        const char *dat = yyjson_sw_get_data(&w->sw, len);
+        yy_assert(dat != NULL && *len == yyjson_sw_get_len(&w->sw));
         return dat;
     }
-    yy_assert(w->out.len == yyjson_sw_len(&w->sw));
+    yy_assert(w->out.len == yyjson_sw_get_len(&w->sw));
     *len = w->out.len;
     return w->out.dat ? w->out.dat : "";
 }
 
 // Copies one value from `sr` to `sw` iteratively. Returns false on any error.
 static bool copy_val(yyjson_sr *sr, yyjson_sw *sw) {
-    usize depth = yyjson_sr_depth(sr);
+    usize depth = yyjson_sr_get_depth(sr);
     yyjson_sv sv;
     yyjson_val val;
 
@@ -195,8 +195,8 @@ static bool copy_val(yyjson_sr *sr, yyjson_sw *sw) {
             if (!yyjson_sw_write_scalar(sw, &val)) return false;
         }
 
-        while (yyjson_sr_depth(sr) > depth) {
-            if (yyjson_sr_ctn_type(sr) == YYJSON_TYPE_OBJ) {
+        while (yyjson_sr_get_depth(sr) > depth) {
+            if (yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_OBJ) {
                 if (yyjson_sr_obj_next(sr, &sv)) {
                     if (!yyjson_sw_write_keyn(sw, sv.ptr, sv.len)) return false;
                     break;
@@ -209,7 +209,7 @@ static bool copy_val(yyjson_sr *sr, yyjson_sw *sw) {
                 if (!yyjson_sw_arr_end(sw)) return false;
             }
         }
-        if (yyjson_sr_depth(sr) == depth) return true;
+        if (yyjson_sr_get_depth(sr) == depth) return true;
     }
 }
 
@@ -234,8 +234,8 @@ static void check_trans(const char *json, usize len, yyjson_read_flag rflg,
 
     for (si = 0; si < yy_nelems(src_modes); si++) {
         for (di = 0; di < yy_nelems(dst_modes); di++) {
-            rd_t r;
-            wr_t w;
+            sr_reader r;
+            sw_writer w;
             bool ok;
             if (!full && di != (si + pair) % yy_nelems(dst_modes)) continue;
             rd_open(&r, src_modes[si], json, len, rflg);
@@ -319,7 +319,7 @@ static void test_trans_flags(void) {
 
 // Builds `count` documents separated by spaces or newlines, and their minified
 // NDJSON reference output.
-static void docs_make(sink_t *src, sink_t *expect, usize count) {
+static void docs_make(test_sink *src, test_sink *expect, usize count) {
     static const struct { const char *json; usize depth; } items[] = {
         { "null", 0 }, { "[]", 1 }, { "{}", 1 }, { "2.0", 0 },
         { "\"text\"", 0 }, { "[1,2,3]", 1 }, { "[[],{}]", 2 },
@@ -356,13 +356,13 @@ static void docs_make(sink_t *src, sink_t *expect, usize count) {
 
 // Transcode multiple documents (NDJSON and concatenated JSON).
 static void test_trans_docs(void) {
-    sink_t src = {0}, expect = {0};
+    test_sink src = {0}, expect = {0};
     usize si, di;
     docs_make(&src, &expect, 60);
     for (si = 0; si < yy_nelems(src_modes); si++) {
         for (di = 0; di < yy_nelems(dst_modes); di++) {
-            rd_t r;
-            wr_t w;
+            sr_reader r;
+            sw_writer w;
             usize len;
             const char *got;
             rd_open(&r, src_modes[si], src.dat, src.len, 0);
@@ -383,7 +383,7 @@ static void test_trans_fp(void) {
 #if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
     const char *in_path = "__yyjson_test_trans_in__.json";
     const char *out_path = "__yyjson_test_trans_out__.json";
-    sink_t src = {0}, expect = {0};
+    test_sink src = {0}, expect = {0};
     yyjson_sr sr = {0};
     yyjson_sw sw = {0};
     FILE *in = yy_file_open(in_path, "w+b");
@@ -399,7 +399,7 @@ static void test_trans_fp(void) {
     yy_assert(yyjson_sr_init_fp(&sr, in, NULL, NULL));
     yy_assert(yyjson_sw_init_fp(&sw, out, NULL, NULL));
     yy_assert(copy_docs(&sr, &sw));
-    yy_assert(yyjson_sw_len(&sw) == expect.len);
+    yy_assert(yyjson_sw_get_len(&sw) == expect.len);
     yyjson_sr_free(&sr);
     yyjson_sw_free(&sw);
 
@@ -537,8 +537,8 @@ static bool sr_validate_val(yyjson_sr *sr) {
             (void)yyjson_sr_read_scalar(sr);
             if (yyjson_sr_has_err(sr)) return false;
         }
-        while (yyjson_sr_depth(sr)) {
-            if (yyjson_sr_ctn_type(sr) == YYJSON_TYPE_ARR) {
+        while (yyjson_sr_get_depth(sr)) {
+            if (yyjson_sr_get_ctn_type(sr) == YYJSON_TYPE_ARR) {
                 if (yyjson_sr_arr_next(sr)) break;
                 if (!yyjson_sr_arr_end(sr)) return false;
             } else {
@@ -546,7 +546,7 @@ static bool sr_validate_val(yyjson_sr *sr) {
                 if (!yyjson_sr_obj_end(sr)) return false;
             }
         }
-        if (!yyjson_sr_depth(sr)) return true;
+        if (!yyjson_sr_get_depth(sr)) return true;
     }
 }
 
@@ -608,7 +608,7 @@ static void test_trans_validate(void) {
             if (dom_ok) {
                 usize i;
                 for (i = 0; i < yy_nelems(src_modes); i++) {
-                    rd_t r;
+                    sr_reader r;
                     rd_open(&r, src_modes[i], (const char *)dat, len, 0);
                     yy_assertf(yyjson_sr_skip_val(&r.sr) &&
                                yyjson_sr_finish(&r.sr),

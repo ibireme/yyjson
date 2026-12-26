@@ -270,7 +270,8 @@ It is recommended when streaming APIs are not required.<br/>
 
 ## YYJSON_DISABLE_FILE
 Define as 1 to disable file and `FILE` pointer APIs at compile-time.<br/>
-`stdio.h` is not included by `yyjson.h` when this is set.<br/>
+This removes the dependency on `stdio.h`.<br/>
+Cannot be used with `YYJSON_DISABLE_FAST_FP_CONV`.<br/>
 Has little effect on binary size (about 1%).<br/>
 
 ## YYJSON_DISABLE_UTILS
@@ -281,6 +282,7 @@ It is recommended when these functions are not required.<br/>
 ## YYJSON_DISABLE_FAST_FP_CONV
 Define as 1 to disable the fast floating-point number conversion in yyjson.<br/>
 Libc's `strtod/snprintf` will be used instead.<br/>
+Cannot be used with `YYJSON_DISABLE_FILE` or `YYJSON_FREESTANDING`.<br/>
 This reduces binary size by about 25%, but significantly slows down the floating-point read/write speed.<br/>
 It is recommended when processing JSON with few floating-point numbers.<br/>
 

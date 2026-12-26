@@ -63,6 +63,8 @@
 #endif
 
 /* Define as 1 to disable file/fp read and write APIs.
+   This removes the dependency on `stdio.h`.
+   Cannot be used with `YYJSON_DISABLE_FAST_FP_CONV`.
    Has little effect on binary size (about 1%). */
 #ifndef YYJSON_DISABLE_FILE
 #define YYJSON_DISABLE_FILE 0
@@ -76,6 +78,7 @@
 
 /* Define as 1 to disable the fast floating-point number conversion in yyjson.
    Libc's `strtod/snprintf` will be used instead.
+   Cannot be used with `YYJSON_DISABLE_FILE` or `YYJSON_FREESTANDING`.
 
    This reduces binary size by about 25%, but significantly slows down the
    floating-point read/write speed. */
@@ -1024,6 +1027,9 @@ static const yyjson_read_code YYJSON_READ_ERROR_BUFFER_LIMIT            = 17;
 
 /** Streaming reader input callback failed. */
 static const yyjson_read_code YYJSON_READ_ERROR_STREAMING_IO            = 18;
+
+/** Required key not found in the rest of the object. */
+static const yyjson_read_code YYJSON_READ_ERROR_KEY_NOT_FOUND           = 19;
 
 /** Error information for JSON reader. */
 typedef struct yyjson_read_err {
@@ -5154,7 +5160,6 @@ typedef struct yyjson_sr yyjson_sr;
 
 /** Options for streaming JSON reader. */
 typedef struct yyjson_sr_opts {
-
     /** The JSON read flags, 0 means no flags.
         Supports `YYJSON_READ_INSITU` (memory input only),
         `YYJSON_READ_NUMBER_AS_RAW`, `YYJSON_READ_BIGNUM_AS_RAW` and
@@ -5206,6 +5211,7 @@ yyjson_api bool yyjson_sr_init_mem(yyjson_sr *sr, char *src, size_t len,
 
 /**
  Initialize a streaming reader from a callback.
+ The reader may read ahead; freeing it discards any unread buffered bytes.
 
  @param sr The streaming reader.
     If `sr` is NULL, returns false.
@@ -5229,7 +5235,8 @@ yyjson_api bool yyjson_sr_init_cb(yyjson_sr *sr,
 
 /**
  Initialize a streaming reader from a file pointer.
- This function does not close the file.
+ This function does not close the file. The reader may read ahead; freeing it
+ discards buffered bytes and leaves the file at the position reached.
 
  @param sr The streaming reader.
     If `sr` is NULL, returns false.
@@ -5268,23 +5275,23 @@ yyjson_api_inline bool yyjson_sr_has_err(const yyjson_sr *sr);
     Pass NULL if you don't need error information.
  @return `YYJSON_READ_SUCCESS` if no error, or an error code.
  @note On 32-bit OS, `err->pos` is at most `SIZE_MAX`.
-    Use `yyjson_sr_pos()` for the exact offset.
+    Use `yyjson_sr_get_pos()` for the exact offset.
  */
 yyjson_api yyjson_read_code yyjson_sr_get_err(const yyjson_sr *sr,
                                               yyjson_read_err *err);
 
 /** Returns the byte offset from the start of the input.
     Returns 0 if `sr` is NULL. */
-yyjson_api_inline uint64_t yyjson_sr_pos(const yyjson_sr *sr);
+yyjson_api_inline uint64_t yyjson_sr_get_pos(const yyjson_sr *sr);
 
 /** Returns the current nesting depth (0 at root).
     Returns 0 if `sr` is NULL. */
-yyjson_api_inline size_t yyjson_sr_depth(const yyjson_sr *sr);
+yyjson_api_inline size_t yyjson_sr_get_depth(const yyjson_sr *sr);
 
 /** Returns the type of the innermost open container, `YYJSON_TYPE_ARR` or
     `YYJSON_TYPE_OBJ`. Returns `YYJSON_TYPE_NONE` outside a container, on
     error or if `sr` is NULL. */
-yyjson_api_inline yyjson_type yyjson_sr_ctn_type(const yyjson_sr *sr);
+yyjson_api_inline yyjson_type yyjson_sr_get_ctn_type(const yyjson_sr *sr);
 
 /** Moves to the next document in NDJSON or concatenated JSON.
     After initialization, you can read the first document directly or call
@@ -5299,6 +5306,7 @@ yyjson_api bool yyjson_sr_doc_next(yyjson_sr *sr);
     All containers must be closed, and only whitespace may remain.
     An unread root is skipped. Empty input is accepted only after
     calling `yyjson_sr_doc_next()`.
+    Earlier string and raw views become invalid.
     Returns false if an error occurs.
 
     @warning Skipped content is not fully validated. */
@@ -5322,8 +5330,8 @@ yyjson_api_inline bool yyjson_sr_arr_begin(yyjson_sr *sr);
 yyjson_api_inline bool yyjson_sr_arr_next(yyjson_sr *sr);
 
 /** Ends reading an array.
-    Unread elements are skipped, see `yyjson_sr_skip_val()`.
-    Returns false if an error occurs. */
+    Unread elements (and anything after the last read element) are skipped,
+    see `yyjson_sr_skip_val()`. Returns false if an error occurs. */
 yyjson_api_inline bool yyjson_sr_arr_end(yyjson_sr *sr);
 
 /** Begins reading an object.
@@ -5356,8 +5364,8 @@ yyjson_api_inline bool yyjson_sr_obj_findn(yyjson_sr *sr, const char *key,
                                            size_t key_len);
 
 /** Ends reading an object.
-    Unread members are skipped, see `yyjson_sr_skip_val()`.
-    Returns false if an error occurs. */
+    Unread members (and anything after the last read member) are skipped,
+    see `yyjson_sr_skip_val()`. Returns false if an error occurs. */
 yyjson_api_inline bool yyjson_sr_obj_end(yyjson_sr *sr);
 
 
@@ -5434,50 +5442,47 @@ yyjson_api_inline bool yyjson_sr_skip_val(yyjson_sr *sr);
  *============================================================================*/
 
 /** Finds a required member by key and returns its value as a string.
-    The search is forward-only. If the key is missing, the reader reports
-    `YYJSON_READ_ERROR_UNEXPECTED_CONTENT`. A wrong type is also an error.
-    Use `yyjson_sr_obj_next()` if the key order is not known.
+    The search is forward-only. A missing key reports
+    `YYJSON_READ_ERROR_KEY_NOT_FOUND`, and a wrong type is an error.
     The `key` should be a null-terminated UTF-8 string.
     The view is null-terminated and valid until the reader advances.
     Returns `{NULL, 0}` on error. */
 yyjson_api_inline yyjson_sv yyjson_sr_obj_read_str(yyjson_sr *sr,
                                                    const char *key);
 
-/** Finds a required member by key and returns its value as
-    an unsigned integer (`uint64_t`). The search is forward-only.
-    A missing key, a wrong type or an invalid integer is an error.
+/** Finds a required member by key and returns its value as `uint64_t`.
+    The search is forward-only, see `yyjson_sr_obj_read_str()`.
     The `key` should be a null-terminated UTF-8 string.
     Returns 0 on error. */
 yyjson_api_inline uint64_t yyjson_sr_obj_read_uint(yyjson_sr *sr,
                                                    const char *key);
 
-/** Finds a required member by key and returns its value as
-    a signed integer (`int64_t`). The search is forward-only.
-    A missing key, a wrong type or an invalid integer is an error.
+/** Finds a required member by key and returns its value as `int64_t`.
+    The search is forward-only, see `yyjson_sr_obj_read_str()`.
     The `key` should be a null-terminated UTF-8 string.
     Returns 0 on error. */
 yyjson_api_inline int64_t yyjson_sr_obj_read_sint(yyjson_sr *sr,
                                                   const char *key);
 
-/** Finds a required member by key and returns its value as
-    a real number (`double`). The search is forward-only.
-    A missing key, a wrong type or overflow is an error.
+/** Finds a required member by key and returns its value as `double`.
+    Accepts integers and floating-point numbers; overflow to infinity fails.
+    The search is forward-only, see `yyjson_sr_obj_read_str()`.
     The `key` should be a null-terminated UTF-8 string.
     Returns 0.0 on error. */
 yyjson_api_inline double yyjson_sr_obj_read_real(yyjson_sr *sr,
                                                  const char *key);
 
 /** Finds a required member by key and returns its value as a boolean.
-    The search is forward-only. A missing key or wrong type is an error.
+    The search is forward-only, see `yyjson_sr_obj_read_str()`.
     The `key` should be a null-terminated UTF-8 string.
-    Both JSON `false` and an error return false. Use `yyjson_sr_has_err()`
+    Both JSON `false` and an error return false; use `yyjson_sr_has_err()`
     to distinguish them. */
 yyjson_api_inline bool yyjson_sr_obj_read_bool(yyjson_sr *sr, const char *key);
 
 /** Finds a required member by key and reads its `null` value.
-    The search is forward-only.
+    The search is forward-only, see `yyjson_sr_obj_read_str()`.
     The `key` should be a null-terminated UTF-8 string.
-    Returns false if the member is missing, not `null`, or on error. */
+    Returns false if missing, not `null`, or on error. */
 yyjson_api_inline bool yyjson_sr_obj_read_null(yyjson_sr *sr, const char *key);
 
 #endif /* YYJSON_DISABLE_READER */
@@ -5525,7 +5530,6 @@ typedef struct yyjson_sw yyjson_sw;
 
 /** Options for streaming JSON writer. */
 typedef struct yyjson_sw_opts {
-
     /** The JSON write flags, 0 means no flags.
         `YYJSON_WRITE_ALLOW_INF_AND_NAN` and `YYJSON_WRITE_TRAILING_COMMAS`
         are ignored. Report error on inf or nan number unless
@@ -5550,7 +5554,7 @@ typedef struct yyjson_sw_opts {
  The buffer grows as needed. With a pool allocator, `init_cap` is ignored
  and the output and container stack must fit in the pool.
  When `yyjson_sw_finish()` succeeds, the JSON is null-terminated. Use
- `yyjson_sw_data()` to read it or `yyjson_sw_take()` to take ownership of it.
+ `yyjson_sw_get_data()` to read it or `yyjson_sw_take()` to take ownership.
 
  @param sw The streaming writer.
     If `sw` is NULL, returns false.
@@ -5572,8 +5576,8 @@ yyjson_api bool yyjson_sw_init_dyn(yyjson_sw *sw, size_t init_cap,
  Initialize a streaming writer to a fixed buffer.
 
  This function does not allocate memory. The JSON is written to `buf` and
- null-terminated when `yyjson_sw_finish()` succeeds. Use `yyjson_sw_len()`
- or `yyjson_sw_data()` to get its length, excluding the null-terminator.
+ null-terminated when `yyjson_sw_finish()` succeeds. Use `yyjson_sw_get_len()`
+ or `yyjson_sw_get_data()` to get its length, excluding the null-terminator.
 
  @param sw The streaming writer.
     If `sw` is NULL, returns false.
@@ -5663,16 +5667,16 @@ yyjson_api yyjson_write_code yyjson_sw_get_err(const yyjson_sw *sw,
 /** Returns the output length in bytes, including buffered output
     but excluding the null-terminator.
     Returns 0 if `sw` is NULL. */
-yyjson_api_inline uint64_t yyjson_sw_len(const yyjson_sw *sw);
+yyjson_api_inline uint64_t yyjson_sw_get_len(const yyjson_sw *sw);
 
 /** Returns the current nesting depth (0 at root).
     Returns 0 if `sw` is NULL. */
-yyjson_api_inline size_t yyjson_sw_depth(const yyjson_sw *sw);
+yyjson_api_inline size_t yyjson_sw_get_depth(const yyjson_sw *sw);
 
 /** Returns the type of the innermost open container, `YYJSON_TYPE_ARR` or
     `YYJSON_TYPE_OBJ`. Returns `YYJSON_TYPE_NONE` outside a container, on
     error or if `sw` is NULL. */
-yyjson_api_inline yyjson_type yyjson_sw_ctn_type(const yyjson_sw *sw);
+yyjson_api_inline yyjson_type yyjson_sw_get_ctn_type(const yyjson_sw *sw);
 
 /** Flushes buffered bytes to the callback.
     This function does nothing when writing to a memory buffer.
@@ -5690,7 +5694,7 @@ yyjson_api bool yyjson_sw_doc_end(yyjson_sw *sw);
     Appends a newline if `YYJSON_WRITE_NEWLINE_AT_END` is set and the last
     root was not followed by `yyjson_sw_doc_end()`.
     When writing to a memory buffer, appends a null-terminator not counted by
-    `yyjson_sw_len()`.
+    `yyjson_sw_get_len()`.
     No more values can be written after this call.
     Returns false if an error occurs. */
 yyjson_api bool yyjson_sw_finish(yyjson_sw *sw);
@@ -5708,8 +5712,8 @@ yyjson_api bool yyjson_sw_finish(yyjson_sw *sw);
     Set to 0 on failure. Pass NULL if you don't need it.
  @return The JSON string, or NULL if unavailable.
  */
-yyjson_api_inline const char *yyjson_sw_data(const yyjson_sw *sw,
-                                             size_t *len);
+yyjson_api_inline const char *yyjson_sw_get_data(const yyjson_sw *sw,
+                                                 size_t *len);
 
 /**
  Transfers ownership of the output buffer to the caller.
@@ -5718,7 +5722,7 @@ yyjson_api_inline const char *yyjson_sw_data(const yyjson_sw *sw,
  larger than the JSON string and should be freed with free() or alc->free()
  instead of `yyjson_sw_free()`.
 
- After a successful call, `yyjson_sw_data()` and `yyjson_sw_take()` return
+ After a successful call, `yyjson_sw_get_data()` and `yyjson_sw_take()` return
  NULL. The output length and the writer's error state remain unchanged.
 
  @param sw The writer initialized with `yyjson_sw_init_dyn()`.
@@ -5755,9 +5759,7 @@ yyjson_api_inline bool yyjson_sw_write_keyn(yyjson_sw *sw, const char *key,
 /** Writes an object key. Exactly one value must follow.
     The `key` should be a null-terminated UTF-8 string.
     Returns false if an error occurs. */
-yyjson_api_inline bool yyjson_sw_write_key(yyjson_sw *sw, const char *key) {
-    return yyjson_sw_write_keyn(sw, key, key ? strlen(key) : 0);
-}
+yyjson_api_inline bool yyjson_sw_write_key(yyjson_sw *sw, const char *key);
 
 
 
@@ -5774,9 +5776,7 @@ yyjson_api_inline bool yyjson_sw_write_strn(yyjson_sw *sw, const char *str,
 /** Writes a string value.
     The `str` should be a null-terminated UTF-8 string.
     Returns false if an error occurs. */
-yyjson_api_inline bool yyjson_sw_write_str(yyjson_sw *sw, const char *str) {
-    return yyjson_sw_write_strn(sw, str, str ? strlen(str) : 0);
-}
+yyjson_api_inline bool yyjson_sw_write_str(yyjson_sw *sw, const char *str);
 
 /** Writes an unsigned integer. Returns false if an error occurs. */
 yyjson_api bool yyjson_sw_write_uint(yyjson_sw *sw, uint64_t val);
@@ -5817,9 +5817,7 @@ yyjson_api bool yyjson_sw_write_rawn(yyjson_sw *sw, const char *raw,
     The input must be one complete JSON value, same as `yyjson_mut_raw()`.
     The `raw` should be a null-terminated UTF-8 string.
     Returns false if an error occurs. */
-yyjson_api_inline bool yyjson_sw_write_raw(yyjson_sw *sw, const char *raw) {
-    return yyjson_sw_write_rawn(sw, raw, raw ? strlen(raw) : 0);
-}
+yyjson_api_inline bool yyjson_sw_write_raw(yyjson_sw *sw, const char *raw);
 
 
 
@@ -5838,9 +5836,7 @@ yyjson_api_inline bool yyjson_sw_obj_write_strn(yyjson_sw *sw, const char *key,
     The `key` and `str` should be null-terminated UTF-8 strings.
     Returns false if an error occurs. */
 yyjson_api_inline bool yyjson_sw_obj_write_str(yyjson_sw *sw, const char *key,
-                                               const char *str) {
-    return yyjson_sw_obj_write_strn(sw, key, str, str ? strlen(str) : 0);
-}
+                                               const char *str);
 
 /** Writes an object member whose value is an unsigned integer.
     The `key` should be a null-terminated UTF-8 string.
@@ -9467,24 +9463,24 @@ yyjson_api_inline yyjson_mut_val *unsafe_yyjson_mut_get_pointer(
 /** Streaming JSON reader. */
 struct yyjson_sr {
     /* input window */
-    const uint8_t *cur;    /**< next input byte */
-    const uint8_t *end;    /**< input end, followed by zero padding */
+    const uint8_t *cur;     /**< next input byte */
+    const uint8_t *end;     /**< input end, followed by zero padding */
 
     /* container stack */
-    uint8_t *buf_end;      /**< buffer end, stack grows down from here */
-    size_t depth;          /**< number of open containers */
-    size_t cap;            /**< depth limit for the fast path */
-    uint8_t ctn;           /**< current closer, 0 at document level */
-    uint8_t state;         /**< value state, `YYJSON_SR_STATE_*` */
+    uint8_t *buf_end;       /**< buffer end, stack grows down from here */
+    size_t depth;           /**< number of open containers */
+    size_t cap;             /**< depth limit for the fast path */
+    uint8_t ctn;            /**< current closer, 0 at document level */
+    uint8_t state;          /**< value state, `YYJSON_SR_STATE_*` */
 
     /* options */
-    yyjson_read_flag flg;  /**< read options */
-    size_t max_val_len;    /**< value length limit, `SIZE_MAX` if no limit */
-    size_t max_depth;      /**< depth limit, `SIZE_MAX` if no limit */
-    size_t win_size;       /**< max bytes per read, the input window */
+    yyjson_read_flag flg;   /**< read options */
+    size_t max_val_len;     /**< value length limit, SIZE_MAX if none */
+    size_t max_depth;       /**< depth limit, SIZE_MAX if none */
+    size_t win_size;        /**< max bytes per read, the input window */
 
     /* input source, NULL read for memory input */
-    uint8_t *hdr;           /**< window base (caller input for in-situ) */
+    uint8_t *hdr;           /**< window base (caller input if in-situ) */
     uint64_t ofs;           /**< source offset of hdr */
     yyjson_sr_read_cb read; /**< read callback */
     void *ctx;              /**< user context for read */
@@ -9492,13 +9488,13 @@ struct yyjson_sr {
     const uint8_t *in_end;  /**< memory input end */
     uint64_t skip_depth;    /**< open containers in the skipped value */
     uint8_t skip;           /**< skip kind, `YYJSON_SR_SKIP_*` */
-    bool eof;               /**< end of input, always true for in-situ */
+    bool eof;               /**< end of input, always true if in-situ */
 
     /* memory & error */
-    uint8_t *buf;          /**< owned buffer base */
-    yyjson_alc alc;        /**< buffer allocator */
-    bool grow;             /**< buffer may realloc */
-    yyjson_read_err err;   /**< first error, set when FAIL is set */
+    uint8_t *buf;           /**< owned buffer base */
+    yyjson_alc alc;         /**< buffer allocator */
+    bool grow;              /**< buffer may realloc */
+    yyjson_read_err err;    /**< first error, set when FAIL is set */
 };
 
 /* Reader value state (one bit per state, not combined). */
@@ -9525,8 +9521,8 @@ struct yyjson_sr {
 #define YYJSON_SR_NUM_REAL 3 /* real number (double) */
 
 /* Internal functions for sr. */
-yyjson_api bool yyjson_impl_sr_ctn_begin_slow(yyjson_sr *sr, uint8_t token);
-yyjson_api bool yyjson_impl_sr_ctn_end_slow(yyjson_sr *sr, uint8_t token);
+yyjson_api bool yyjson_impl_sr_ctn_begin_slow(yyjson_sr *sr, uint8_t open);
+yyjson_api bool yyjson_impl_sr_ctn_end_slow(yyjson_sr *sr, uint8_t close);
 yyjson_api bool yyjson_impl_sr_arr_next_slow(yyjson_sr *sr);
 yyjson_api bool yyjson_impl_sr_obj_next_slow(yyjson_sr *sr, yyjson_sv *key);
 yyjson_api bool yyjson_impl_sr_obj_findn_slow(yyjson_sr *sr, const char *key,
@@ -9556,6 +9552,7 @@ yyjson_api const uint8_t *yyjson_impl_sr_scan_str_utf8(const uint8_t *src);
 #define YYJSON_SR_CHAR_STR   (1 << 5) /* string stop: ["\], ctrl, NUL */
 #define YYJSON_SR_CHAR_ASCII (1 << 6) /* plain ASCII: 0x20..0x7F except ["\] */
 
+/* Character lookup table (generated with misc/make_tables.c). */
 static const uint8_t yyjson_impl_sr_char_table[256] = {
     0x30, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
     0x20, 0x38, 0x38, 0x20, 0x20, 0x38, 0x20, 0x20,
@@ -9664,16 +9661,16 @@ yyjson_api_inline bool yyjson_sr_has_err(const yyjson_sr *sr) {
     return !sr || sr->state == YYJSON_SR_STATE_FAIL;
 }
 
-yyjson_api_inline uint64_t yyjson_sr_pos(const yyjson_sr *sr) {
+yyjson_api_inline uint64_t yyjson_sr_get_pos(const yyjson_sr *sr) {
     return sr && sr->hdr && sr->cur >= sr->hdr ?
            sr->ofs + (uint64_t)(sr->cur - sr->hdr) : 0;
 }
 
-yyjson_api_inline size_t yyjson_sr_depth(const yyjson_sr *sr) {
+yyjson_api_inline size_t yyjson_sr_get_depth(const yyjson_sr *sr) {
     return sr ? sr->depth : 0;
 }
 
-yyjson_api_inline yyjson_type yyjson_sr_ctn_type(const yyjson_sr *sr) {
+yyjson_api_inline yyjson_type yyjson_sr_get_ctn_type(const yyjson_sr *sr) {
     if (!sr || !sr->ctn) return YYJSON_TYPE_NONE;
     return sr->ctn == ']' ? YYJSON_TYPE_ARR : YYJSON_TYPE_OBJ;
 }
@@ -10221,19 +10218,19 @@ yyjson_api_inline bool yyjson_sr_obj_read_null(yyjson_sr *sr, const char *key) {
 /** Streaming JSON writer. */
 struct yyjson_sw {
     /* output window */
-    uint8_t *cur;          /**< next output byte */
-    uint8_t *lim;          /**< output limit: min(buf_end - depth, win_end) */
-    uint8_t *win_end;      /**< window end, `buf_end` for memory output */
+    uint8_t *cur;             /**< next output byte */
+    uint8_t *lim;             /**< min(buf_end - depth, win_end) */
+    uint8_t *win_end;         /**< window end, buf_end for memory */
 
     /* container stack */
-    uint8_t *buf_end;      /**< buffer end, stack grows down from here */
-    size_t depth;          /**< number of open containers */
-    size_t max_depth;      /**< depth limit, `SIZE_MAX` if no limit */
-    uint8_t state;         /**< value state, `YYJSON_SW_STATE_*` */
+    uint8_t *buf_end;         /**< buffer end, stack grows down */
+    size_t depth;             /**< number of open containers */
+    size_t max_depth;         /**< depth limit, SIZE_MAX if none */
+    uint8_t state;            /**< value state, `YYJSON_SW_STATE_*` */
 
     /* options */
-    yyjson_write_flag flg; /**< write options */
-    size_t win_size;       /**< max bytes per write callback */
+    yyjson_write_flag flg;    /**< write options */
+    size_t win_size;          /**< max bytes per write callback */
 
     /* output sink, NULL write for memory output */
     uint8_t *hdr;             /**< window base, also the buffer base */
@@ -10242,10 +10239,10 @@ struct yyjson_sw {
     void *ctx;                /**< user context for write */
 
     /* memory & error */
-    yyjson_alc alc;        /**< buffer allocator */
-    bool grow;             /**< buffer may realloc */
-    bool own;              /**< writer owns the buffer */
-    yyjson_write_err err;  /**< first error, set when FAIL is set */
+    yyjson_alc alc;           /**< buffer allocator */
+    bool grow;                /**< buffer may realloc */
+    bool own;                 /**< writer owns the buffer */
+    yyjson_write_err err;     /**< first error when FAIL is set */
 };
 
 /* Writer state flags (combinable bitmask).
@@ -10330,24 +10327,24 @@ yyjson_api_inline bool yyjson_sw_has_err(const yyjson_sw *sw) {
     return !sw || (sw->state & YYJSON_SW_STATE_FAIL) != 0;
 }
 
-yyjson_api_inline uint64_t yyjson_sw_len(const yyjson_sw *sw) {
+yyjson_api_inline uint64_t yyjson_sw_get_len(const yyjson_sw *sw) {
     if (!sw) return 0;
     return sw->ofs + (sw->hdr && sw->cur >= sw->hdr ?
                       (uint64_t)(sw->cur - sw->hdr) : 0);
 }
 
-yyjson_api_inline size_t yyjson_sw_depth(const yyjson_sw *sw) {
+yyjson_api_inline size_t yyjson_sw_get_depth(const yyjson_sw *sw) {
     return sw ? sw->depth : 0;
 }
 
-yyjson_api_inline yyjson_type yyjson_sw_ctn_type(const yyjson_sw *sw) {
+yyjson_api_inline yyjson_type yyjson_sw_get_ctn_type(const yyjson_sw *sw) {
     if (yyjson_sw_has_err(sw) || !sw->depth) return YYJSON_TYPE_NONE;
     return (sw->state & YYJSON_SW_STATE_OBJ) ?
            YYJSON_TYPE_OBJ : YYJSON_TYPE_ARR;
 }
 
-yyjson_api_inline const char *yyjson_sw_data(const yyjson_sw *sw,
-                                             size_t *len) {
+yyjson_api_inline const char *yyjson_sw_get_data(const yyjson_sw *sw,
+                                                 size_t *len) {
     if (yyjson_sw_has_err(sw) || !(sw->state & YYJSON_SW_STATE_END) ||
         sw->write || !sw->hdr) {
         if (len) *len = 0;
@@ -10483,6 +10480,10 @@ yyjson_api_inline bool yyjson_sw_write_keyn(yyjson_sw *sw, const char *key,
     return true;
 }
 
+yyjson_api_inline bool yyjson_sw_write_key(yyjson_sw *sw, const char *key) {
+    return yyjson_sw_write_keyn(sw, key, key ? strlen(key) : 0);
+}
+
 
 
 /*==============================================================================
@@ -10524,6 +10525,10 @@ slow:
                                    str && unsafe_yyjson_is_str_noesc(str, len));
 }
 
+yyjson_api_inline bool yyjson_sw_write_str(yyjson_sw *sw, const char *str) {
+    return yyjson_sw_write_strn(sw, str, str ? strlen(str) : 0);
+}
+
 /* Write a literal, `null`, `true` or `false`. */
 yyjson_api_inline bool yyjson_impl_sw_lit(
     yyjson_sw *sw, const char *lit, size_t len) {
@@ -10550,6 +10555,10 @@ yyjson_api_inline bool yyjson_sw_write_bool(yyjson_sw *sw, bool val) {
 
 yyjson_api_inline bool yyjson_sw_write_null(yyjson_sw *sw) {
     return yyjson_impl_sw_lit(sw, "null", 4);
+}
+
+yyjson_api_inline bool yyjson_sw_write_raw(yyjson_sw *sw, const char *raw) {
+    return yyjson_sw_write_rawn(sw, raw, raw ? strlen(raw) : 0);
 }
 
 
@@ -10583,6 +10592,11 @@ yyjson_api_inline bool yyjson_sw_obj_write_strn(yyjson_sw *sw, const char *key,
     }
     return yyjson_impl_sw_obj_key_slow(sw, key, klen) &&
            yyjson_sw_write_strn(sw, str, len);
+}
+
+yyjson_api_inline bool yyjson_sw_obj_write_str(yyjson_sw *sw, const char *key,
+                                               const char *str) {
+    return yyjson_sw_obj_write_strn(sw, key, str, str ? strlen(str) : 0);
 }
 
 /* Reserve length for number, u64:20, i64:21, f64:40. */
