@@ -11134,23 +11134,28 @@ bool unsafe_yyjson_mut_ptr_putx(
     /* JSON pointer is resolved, insert or replace target value */
     ctn_len = unsafe_yyjson_get_len(ctn);
     if (ctn_type == YYJSON_TYPE_OBJ) {
-        if (ctx) ctx->ctn = ctn;
         if (!val || insert_new) {
             /* insert new key-value pair */
             key = ptr_new_key(token, token_len, esc, doc);
             if (unlikely(!key)) return_err_alloc(false);
-            if (ctx) ctx->pre = ctn_len ? (yyjson_mut_val *)ctn->uni.ptr : key;
+            if (ctx) {
+                ctx->ctn = ctn;
+                ctx->pre = ctn_len ? (yyjson_mut_val *)ctn->uni.ptr : key;
+            }
             unsafe_yyjson_mut_obj_add(ctn, key, new_val, ctn_len);
         } else {
             /* replace exist value */
             key = pre->next->next;
             yyjson_mut_obj_put(ctn, key, new_val);
             /* put() may remove a duplicate tail that was the predecessor. */
-            if (ctx && ((yyjson_mut_val *)ctn->uni.ptr)->next->next == key) {
-                pre = (yyjson_mut_val *)ctn->uni.ptr;
+            if (ctx) {
+                if (((yyjson_mut_val *)ctn->uni.ptr)->next->next == key) {
+                    pre = (yyjson_mut_val *)ctn->uni.ptr;
+                }
+                ctx->ctn = ctn;
+                ctx->pre = pre;
+                ctx->old = val;
             }
-            if (ctx) ctx->pre = pre;
-            if (ctx) ctx->old = val;
         }
     } else {
         /* array */

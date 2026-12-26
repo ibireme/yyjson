@@ -3400,10 +3400,135 @@ static void test_ptr_get_type(void) {
     yyjson_doc_free(doc);
 }
 
+typedef struct {
+    int malloc_ok;
+} ptr_oom_ctx;
+
+static void *ptr_oom_malloc(void *ctx, size_t size) {
+    ptr_oom_ctx *c = (ptr_oom_ctx *)ctx;
+    if (c->malloc_ok <= 0) return NULL;
+    c->malloc_ok--;
+    return malloc(size);
+}
+
+static void *ptr_oom_realloc(void *ctx, void *ptr, size_t old_size, size_t size) {
+    (void)ctx;
+    (void)ptr;
+    (void)old_size;
+    (void)size;
+    return NULL;
+}
+
+static void ptr_oom_free(void *ctx, void *ptr) {
+    (void)ctx;
+    free(ptr);
+}
+
+static void test_ptr_put_oom(void) {
+    static const struct {
+        const char *src;
+        const char *ptr;
+        const char *dst;
+        bool create_parent;
+        bool use_set;
+        bool use_val_api;
+    } cases[] = {
+        { NULL, "/a", "{\"a\":1}", true, false, false },
+        { NULL, "/a", "{\"a\":1}", true, true, false },
+        { NULL, "/a/b", "{\"a\":{\"b\":1}}", true, false, false },
+        { NULL, "/a/b", "{\"a\":{\"b\":1}}", true, true, false },
+        { "{}", "/a/b", "{\"a\":{\"b\":1}}", true, false, false },
+        { "{}", "/a/b", "{\"a\":{\"b\":1}}", true, true, false },
+        { "{}", "/a/b~1c", "{\"a\":{\"b/c\":1}}", true, false, false },
+        { "{}", "/a/b", "{\"a\":{\"b\":1}}", true, false, true },
+        { "{}", "/a/b", "{\"a\":{\"b\":1}}", true, true, true },
+        { "[]", "/-/a", "[{\"a\":1}]", true, false, false },
+        { "[]", "/-/a", "[{\"a\":1}]", true, false, true },
+        { "{}", "/a", "{\"a\":1}", false, false, false },
+        { "{}", "/a", "{\"a\":1}", false, true, false },
+    };
+
+    for (size_t i = 0; i < yy_nelems(cases); i++) {
+        bool saw_oom = false;
+        bool saw_ok = false;
+        for (int limit = 0; limit < 16 && !saw_ok; limit++) {
+            ptr_oom_ctx oom = { 100 };
+            yyjson_alc alc = { ptr_oom_malloc, ptr_oom_realloc, ptr_oom_free, &oom };
+            yyjson_mut_doc *doc = yyjson_mut_doc_new(&alc);
+            yyjson_mut_val *val;
+            yyjson_ptr_ctx ctx;
+            yyjson_ptr_err err;
+            bool suc;
+
+            yy_assert(doc);
+            yy_assert(yyjson_mut_doc_set_val_pool_size(doc, 1));
+            val = yyjson_mut_int(doc, 1);
+            yy_assert(val);
+            if (cases[i].src) {
+                yyjson_doc *idoc = yyjson_read(cases[i].src, strlen(cases[i].src), 0);
+                yyjson_mut_val *root;
+                yy_assert(idoc);
+                yy_assert(yyjson_mut_doc_set_val_pool_size(doc, 1));
+                root = yyjson_val_mut_copy(doc, yyjson_doc_get_root(idoc));
+                yy_assert(root);
+                yyjson_mut_doc_set_root(doc, root);
+                yyjson_doc_free(idoc);
+            }
+
+            // Force each new value and key chunk to hit the allocator.
+            yy_assert(yyjson_mut_doc_set_val_pool_size(doc, 1));
+            yy_assert(yyjson_mut_doc_set_str_pool_size(doc, 2));
+            oom.malloc_ok = limit;
+
+            memset(&ctx, -1, sizeof(ctx));
+            memset(&err, -1, sizeof(err));
+            if (cases[i].use_val_api) {
+                yyjson_mut_val *root = yyjson_mut_doc_get_root(doc);
+                if (cases[i].use_set) {
+                    suc = yyjson_mut_ptr_setx(root, cases[i].ptr, strlen(cases[i].ptr),
+                                              val, doc, cases[i].create_parent, &ctx, &err);
+                } else {
+                    suc = yyjson_mut_ptr_addx(root, cases[i].ptr, strlen(cases[i].ptr),
+                                              val, doc, cases[i].create_parent, &ctx, &err);
+                }
+            } else {
+                if (cases[i].use_set) {
+                    suc = yyjson_mut_doc_ptr_setx(doc, cases[i].ptr, strlen(cases[i].ptr),
+                                                  val, cases[i].create_parent, &ctx, &err);
+                } else {
+                    suc = yyjson_mut_doc_ptr_addx(doc, cases[i].ptr, strlen(cases[i].ptr),
+                                                  val, cases[i].create_parent, &ctx, &err);
+                }
+            }
+
+            if (!suc) {
+                saw_oom = true;
+                yy_assert(err.code == YYJSON_PTR_ERR_MEMORY_ALLOCATION);
+                yy_assert(err.msg != NULL);
+                yy_assertf(ctx.ctn == NULL && ctx.pre == NULL && ctx.old == NULL,
+                           "case %u (limit=%d): leaked ctx on OOM", (unsigned)i, limit);
+                if (cases[i].src) {
+                    assert_mut_doc_eq(doc, cases[i].src);
+                } else {
+                    yy_assert(yyjson_mut_doc_get_root(doc) == NULL);
+                }
+            } else {
+                saw_ok = true;
+                yy_assert(err.code == YYJSON_PTR_ERR_NONE);
+                yy_assert(ctx.ctn != NULL && ctx.pre != NULL && ctx.old == NULL);
+                assert_mut_doc_eq(doc, cases[i].dst);
+            }
+            yyjson_mut_doc_free(doc);
+        }
+        yy_assert(saw_oom && saw_ok);
+    }
+}
+
 yy_test_case(test_json_pointer) {
     test_spec();
     test_ptr_get();
     test_ptr_put();
+    test_ptr_put_oom();
     test_ptr_ctx();
     test_ptr_get_type();
 }
