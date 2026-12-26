@@ -168,6 +168,71 @@ static void test_read_err_code(void) {
     }
 #endif
 
+#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
+    // file and fp readers report EMPTY_CONTENT for empty files and streams at EOF
+    {
+        const char *tmp_path = "__yyjson_test_empty_tmp__.json";
+        u8 sample[2] = { '[', ']' };
+        FILE *fp;
+        yy_file_delete(tmp_path);
+        fp = yy_file_open(tmp_path, "wb");
+        yy_assert(fp != NULL);
+        fclose(fp);
+
+        // 0-byte file via yyjson_read_file()
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_read_file(tmp_path, 0, NULL, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_EMPTY_CONTENT);
+        yy_assert(err.pos == 0);
+        yy_assert(err.msg != NULL);
+
+        // 0-byte file via yyjson_read_fp()
+        fp = yy_file_open(tmp_path, "rb");
+        yy_assert(fp != NULL);
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_read_fp(fp, 0, NULL, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_EMPTY_CONTENT);
+        yy_assert(err.pos == 0);
+        yy_assert(err.msg != NULL);
+        fclose(fp);
+
+        // 0-byte file via yyjson_read_fp() with pool allocator and NULL err
+        yy_assert(yyjson_alc_pool_init(&alc, buf, sizeof(buf)));
+        fp = yy_file_open(tmp_path, "rb");
+        yy_assert(fp != NULL);
+        yy_assert(yyjson_read_fp(fp, 0, &alc, NULL) == NULL);
+        fclose(fp);
+
+        // non-empty file positioned at EOF via yyjson_read_fp()
+        yy_assert(yy_file_write(tmp_path, sample, sizeof(sample)));
+        fp = yy_file_open(tmp_path, "rb");
+        yy_assert(fp != NULL);
+        yy_assert(fseek(fp, 0, SEEK_END) == 0);
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_read_fp(fp, 0, NULL, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_EMPTY_CONTENT);
+        yy_assert(err.pos == 0);
+        fclose(fp);
+
+        // write-only FILE* still reports FILE_READ rather than EMPTY_CONTENT
+        fp = yy_file_open(tmp_path, "wb");
+        yy_assert(fp != NULL);
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_read_fp(fp, 0, NULL, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_FILE_READ);
+        yy_assert(err.pos == 0);
+        fclose(fp);
+
+        // NULL FILE* still reports INVALID_PARAMETER
+        memset(&err, -1, sizeof(err));
+        yy_assert(yyjson_read_fp(NULL, 0, NULL, &err) == NULL);
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_PARAMETER);
+        yy_assert(err.pos == 0);
+
+        yy_file_delete(tmp_path);
+    }
+#endif
+
 
 
     // -------------------------------------------------------------------------
