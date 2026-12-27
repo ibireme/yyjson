@@ -10783,6 +10783,8 @@ static_inline const char *ptr_next_token(const char **ptr, const char *end,
             if (*cur++ == '~') {
                 if (cur == end || (*cur != '0' && *cur != '1')) {
                     *ptr = cur - 1;
+                    *len = 0;
+                    *esc = 0;
                     return NULL;
                 }
                 esc_num++;
