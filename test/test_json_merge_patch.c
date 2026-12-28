@@ -75,6 +75,9 @@ yy_test_case(test_json_merge_patch) {
     test_one("{\"e\":null}", "{\"a\":1}", "{\"e\":null,\"a\":1}");
     test_one("[1,2]", "{\"a\":\"b\",\"c\":null}", "{\"a\":\"b\"}");
     test_one("{}", "{\"a\":{\"bb\":{\"ccc\":null}}}", "{\"a\":{\"bb\":{}}}");
+    test_one("{\"a\":1,\"b\":{\"x\":1},\"c\":[0],\"d\":0}",
+             "{\"a\":[null],\"b\":{\"y\":2},\"c\":false,\"d\":null}",
+             "{\"a\":[null],\"b\":{\"x\":1,\"y\":2},\"c\":false}");
 }
 
 #else

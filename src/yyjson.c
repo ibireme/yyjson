@@ -11663,10 +11663,14 @@ yyjson_mut_val *yyjson_merge_patch(yyjson_mut_doc *doc,
             continue;
         }
         mut_key = yyjson_val_mut_copy(doc, key);
-        orig_val = yyjson_obj_getn(orig,
-                                   unsafe_yyjson_get_str(key),
-                                   unsafe_yyjson_get_len(key));
-        merged_val = yyjson_merge_patch(doc, orig_val, patch_val);
+        if (unsafe_yyjson_is_obj(patch_val)) {
+            orig_val = yyjson_obj_getn(orig,
+                                       unsafe_yyjson_get_str(key),
+                                       unsafe_yyjson_get_len(key));
+            merged_val = yyjson_merge_patch(doc, orig_val, patch_val);
+        } else {
+            merged_val = yyjson_val_mut_copy(doc, patch_val);
+        }
         if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) return NULL;
     }
 
@@ -11715,10 +11719,14 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
             continue;
         }
         mut_key = yyjson_mut_val_mut_copy(doc, key);
-        orig_val = yyjson_mut_obj_getn(orig,
-                                       unsafe_yyjson_get_str(key),
-                                       unsafe_yyjson_get_len(key));
-        merged_val = yyjson_mut_merge_patch(doc, orig_val, patch_val);
+        if (unsafe_yyjson_is_obj(patch_val)) {
+            orig_val = yyjson_mut_obj_getn(orig,
+                                           unsafe_yyjson_get_str(key),
+                                           unsafe_yyjson_get_len(key));
+            merged_val = yyjson_mut_merge_patch(doc, orig_val, patch_val);
+        } else {
+            merged_val = yyjson_mut_val_mut_copy(doc, patch_val);
+        }
         if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) return NULL;
     }
 
