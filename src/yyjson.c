@@ -6929,6 +6929,7 @@ doc_begin:
             if (unlikely(len >= state->buf_len)) {
                 return_err(hdr, EMPTY_CONTENT, "input data is empty");
             }
+            state->cur = cur;
             goto unexpected_end;
         }
     }
@@ -7075,6 +7076,7 @@ arr_val_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
+        if (unlikely(cur >= end)) goto arr_val_begin; /* save position */
         goto arr_val_continue;
     }
     goto fail_character_val;
@@ -7157,6 +7159,7 @@ obj_key_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
+        if (unlikely(cur >= end)) goto obj_key_begin; /* save position */
         goto obj_key_continue;
     }
     goto fail_character_obj_key;
@@ -7217,6 +7220,7 @@ obj_val_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
+        if (unlikely(cur >= end)) goto obj_val_begin; /* save position */
         goto obj_val_continue;
     }
     goto fail_character_val;
@@ -7271,7 +7275,10 @@ doc_end:
         /* the document is complete for the bytes seen so far, but more input
            is still pending; it may hold trailing content that has to be
            rejected, so request the remaining data before finalizing */
-        if (unlikely(len < state->buf_len)) goto unexpected_end;
+        if (unlikely(len < state->buf_len)) {
+            state->cur = cur;
+            goto unexpected_end;
+        }
     }
 
     *end = saved_end;
