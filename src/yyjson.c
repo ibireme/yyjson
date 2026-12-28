@@ -4130,6 +4130,30 @@ static_inline u64 diy_fp_to_ieee_raw(diy_fp fp) {
  *============================================================================*/
 
 /**
+ Convert a nonzero decimal `sig * 10^exp` to a normal IEEE-754 double.
+ The caller must ensure `sig != 0` and the result is a finite normal double.
+ Both `mul` and `lo` are truncated, so `hi` is within 2 of the exact value;
+ low 10 bits of 0x1FF or 0x200 may cross halfway and fall back to slow path.
+ */
+static_inline bool f64_from_dec(u64 sig, i32 exp, u64 *raw) {
+    u64 mul, ext, hi, lo;
+    u32 lz = u64_lz_bits(sig), top;
+    i32 exp2;
+
+    pow10_table_get_sig(exp, &mul, &ext);
+    pow10_table_get_exp(exp, &exp2);
+    u128_mul(sig << lz, mul, &hi, &lo);
+
+    top = (u32)(hi >> 63);
+    hi >>= top;
+    if (unlikely(((hi + 1) & 0x3FE) == 0x200)) return false;
+    /* implicit 1 in hi adds 1 to exp2 (and 2 on rounding carry) */
+    exp2 += (i32)top - (i32)lz + 2 * F64_BITS + F64_EXP_BIAS - 3;
+    *raw = ((u64)exp2 << F64_SIG_BITS) + ((hi + 0x200) >> 10);
+    return true;
+}
+
+/**
  Read a JSON number.
 
  1. This function assume that the floating-point number is in IEEE-754 format.
@@ -4483,142 +4507,12 @@ digi_finish:
 #endif
     if (unlikely(sig == 0)) return_f64_bin(0);
 
-    /*
-     Fast path 2:
-
-     To keep it simple, we only accept normal number here,
-     let the slow path handle subnormal and infinite numbers.
-     */
+    /* Fast path 2: normal numbers with no discarded digits. */
     if (likely(!sig_cut &&
                exp > -F64_MAX_DEC_EXP + 1 &&
                exp < +F64_MAX_DEC_EXP - 20)) {
-        /*
-         The result value is exactly equal to (sig * 10^exp),
-         the exponent part (10^exp) can be converted to (sig2 * 2^exp2).
-
-         The sig2 can be an infinite length number, only the highest 128 bits
-         is cached in the pow10_sig_table.
-
-         Now we have these bits:
-         sig1 (normalized 64bit)        : aaaaaaaa
-         sig2 (higher 64bit)            : bbbbbbbb
-         sig2_ext (lower 64bit)         : cccccccc
-         sig2_cut (extra unknown bits)  : dddddddddddd....
-
-         And the calculation process is:
-         ----------------------------------------
-                 aaaaaaaa *
-                 bbbbbbbbccccccccdddddddddddd....
-         ----------------------------------------
-         abababababababab +
-                 acacacacacacacac +
-                         adadadadadadadadadad....
-         ----------------------------------------
-         [hi____][lo____] +
-                 [hi2___][lo2___] +
-                         [unknown___________....]
-         ----------------------------------------
-
-         The addition with carry may affect higher bits, but if there is a 0
-         in higher bits, the bits higher than 0 will not be affected.
-
-         `lo2` + `unknown` may get a carry bit and may affect `hi2`, the max
-         value of `hi2` is 0xFFFFFFFFFFFFFFFE, so `hi2` will not overflow.
-
-         `lo` + `hi2` may also get a carry bit and may affect `hi`, but only
-         the highest 53 bits of `hi` are needed. If there is a 0 in the lower
-         bits of `hi`, then all the following bits can be dropped.
-
-         To convert the result to IEEE-754 double number, we need to perform
-         correct rounding:
-         1. if bit 54 is 0, round down,
-         2. if bit 54 is 1 and any bit beyond bit 54 is 1, round up,
-         3. if bit 54 is 1 and all bits beyond bit 54 are 0, round to even,
-            as the extra bits is unknown, this case will not be handled here.
-         */
-
         u64 raw;
-        u64 sig1, sig2, sig2_ext, hi, lo, hi2, lo2, add, bits;
-        i32 exp2;
-        u32 lz;
-        bool exact = false, carry, round_up;
-
-        /* convert (10^exp) to (sig2 * 2^exp2) */
-        pow10_table_get_sig(exp, &sig2, &sig2_ext);
-        pow10_table_get_exp(exp, &exp2);
-
-        /* normalize and multiply */
-        lz = u64_lz_bits(sig);
-        sig1 = sig << lz;
-        exp2 -= (i32)lz;
-        u128_mul(sig1, sig2, &hi, &lo);
-
-        /*
-         The `hi` is in range [0x4000000000000000, 0xFFFFFFFFFFFFFFFE],
-         To get normalized value, `hi` should be shifted to the left by 0 or 1.
-
-         The highest 53 bits are used for the IEEE-754 double,
-         and bit 54 is used to detect the rounding direction.
-
-         The lowest (64 - 54 - 1) bits are checked for a 0.
-         */
-        bits = hi & (((u64)1 << (64 - 54 - 1)) - 1);
-        if (bits - 1 < (((u64)1 << (64 - 54 - 1)) - 2)) {
-            /*
-             (bits != 0 && bits != 0x1FF) => (bits - 1 < 0x1FF - 1)
-             The `bits` is not zero, so we don't need to check `round to even`
-             case. The `bits` contains bit `0`, so we can drop the extra bits
-             after `0`.
-             */
-            exact = true;
-
-        } else {
-            /*
-             (bits == 0 || bits == 0x1FF)
-             The `bits` is filled with all `0` or all `1`, so we need to check
-             lower bits with another 64-bit multiplication.
-             */
-            u128_mul(sig1, sig2_ext, &hi2, &lo2);
-
-            add = lo + hi2;
-            if (add + 1 > (u64)1) {
-                /*
-                 (add != 0 && add != U64_MAX) => (add + 1 > 1)
-                 The `add` is not zero, so we don't need to check `round to
-                 even` case. The `add` contains bit `0`, so we can drop the
-                 extra bits after `0`. The `hi` cannot be U64_MAX, so it will
-                 not overflow.
-                 */
-                carry = add < lo || add < hi2;
-                hi += carry;
-                exact = true;
-            }
-        }
-
-        if (exact) {
-            /* normalize */
-            lz = hi < ((u64)1 << 63);
-            hi <<= lz;
-            exp2 -= (i32)lz;
-            exp2 += 64;
-
-            /* test the bit 54 and get rounding direction */
-            round_up = (hi & ((u64)1 << (64 - 54))) > (u64)0;
-            hi += (round_up ? ((u64)1 << (64 - 54)) : (u64)0);
-
-            /* test overflow */
-            if (hi < ((u64)1 << (64 - 54))) {
-                hi = ((u64)1 << 63);
-                exp2 += 1;
-            }
-
-            /* This is a normal number, convert it to IEEE-754 format. */
-            hi >>= F64_BITS - F64_SIG_FULL_BITS;
-            exp2 += F64_BITS - F64_SIG_FULL_BITS + F64_SIG_BITS;
-            exp2 += F64_EXP_BIAS;
-            raw = ((u64)exp2 << F64_SIG_BITS) | (hi & F64_SIG_MASK);
-            return_f64_bin(raw);
-        }
+        if (f64_from_dec(sig, exp, &raw)) return_f64_bin(raw);
     }
 
     /*
@@ -13027,59 +12921,136 @@ yyjson_sv yyjson_sr_read_str(yyjson_sr *sr) {
     return sr_scan_str(sr);
 }
 
-/** Fast path for integers and short decimals without exponents. */
+#if !YYJSON_DISABLE_FAST_FP_CONV && YYJSON_DOUBLE_MATH_CORRECT
+
+/** Combine 4 little-endian digits (0..9 per byte) into 0..9999. */
+static_inline u32 sr_dec4(u32 w) {
+    w = (w * 10 + (w >> 8)) & 0x00FF00FF;
+    return (w & 0xFF) * 100 + (w >> 16);
+}
+
+/** Check whether all 4 bytes (XORed with '0') are digits 0..9. */
+static_inline bool sr_is_dec4(u32 w) {
+    return !((w | (w + (u32)0x76767676)) & 0x80808080);
+}
+
+/** Fast path for long decimals (at least 9 fractional digits, no exponent).
+    `p` points at the 8th fractional digit (first 7 are already in `sig`). */
+static_noinline const u8 *sr_parse_real_long(const u8 *cur, const u8 *p,
+                                             u64 sig, f64 *out) {
+    const u8 *more = p;
+    bool neg = (*cur == '-');
+    const u8 *start = cur + neg;
+    usize frac;
+    u64 raw;
+    u8 d;
+
+    start += *start == '0';
+    /* on 32-bit, `sig` from the caller holds at most 9 digits safely */
+    if (sizeof(usize) == 4 && (usize)(p - start) > 10) return NULL;
+    while (true) {
+        u32 w = byte_load_4_le(p) ^ (u32)0x30303030;
+        if (!sr_is_dec4(w)) break;
+        sig = sig * 10000 + sr_dec4(w);
+        p += 4;
+    }
+    while ((d = (u8)(*p - '0')) <= 9) {
+        sig = sig * 10 + d;
+        p++;
+    }
+    /* at most 19 digits plus the decimal point */
+    if ((usize)(p - start) > 20) return NULL;
+    frac = 7 + (usize)(p - more);
+    if (!yyjson_impl_sr_char_is(*p, DELIM)) return NULL;
+    if (sig < ((u64)1 << 53)) {
+        f64 val = (f64)(i64)sig / f64_pow10_table[frac];
+        *out = neg ? -val : val;
+    } else {
+        if (!f64_from_dec(sig, -(i32)frac, &raw)) return NULL;
+        *out = f64_from_bits(raw | ((u64)neg << 63));
+    }
+    return p;
+}
+
+#endif
+
+/** Fast path for integers and decimals without exponents. */
 const u8 *yyjson_impl_sr_parse_real_fast(const u8 *cur, f64 *out) {
 #if YYJSON_DISABLE_FAST_FP_CONV || !YYJSON_DOUBLE_MATH_CORRECT
     (void)cur;
     (void)out;
     return NULL;
 #else
-    usize max_digits = sizeof(usize) == 4 ? 9 : 15;
     bool neg = (*cur == '-');
-    const u8 *start = cur + neg;
-    const u8 *p = start;
-    usize sig = (u8)(*p++ - '0');
-    usize frac = 0;
+    const u8 *start, *p;
+    usize sig;
+    usize frac;
+    usize max_digits = sizeof(usize) == 4 ? 9 : 15;
     u8 d;
 
-    /* check total digit count at the end; any wrap is discarded */
-    if (likely(sig == 0)) {
-        start++; /* exclude the leading zero in 0.xxx */
+    /* exclude the leading zero when counting digits */
+    if (likely(memcmp(cur, "0.", 2) == 0)) {
+        p = start = cur + 1;
+        sig = 0;
     } else {
+        start = cur + neg;
+        p = start + 1;
+        sig = (u8)(*start - '0');
         if (unlikely(sig > 9)) return NULL;
-        while ((d = (u8)(*p - '0')) <= 9) {
-            sig = sig * 10 + d;
-            p++;
+        if (sig == 0) {
+            start++;
+        } else {
+            while ((d = (u8)(*p - '0')) <= 9) {
+                sig = sig * 10 + d;
+                p++;
+            }
+        }
+        if (*p != '.') {
+            if (unlikely((usize)(p - start) > (sizeof(usize) == 4 ? 9 : 18) ||
+                         !yyjson_impl_sr_char_is(*p, DELIM))) return NULL;
+            /* integer -0 becomes 0; decimal -0.0 keeps its sign */
+            *out = (f64)(neg ? -(i64)sig : (i64)sig);
+            return p;
         }
     }
-    if (likely(*p == '.')) {
+    {
         const u8 *digits = ++p;
         /* padding covers the lookahead; XOR maps digits to 0..9 */
         u32 w = byte_load_4_le(p) ^ (u32)0x30303030;
-        if (!((w | (w + (u32)0x76767676)) & 0x80808080)) {
-            /* combine adjacent digits, then the two pairs */
-            w = (w * 10 + (w >> 8)) & 0x00FF00FF;
-            sig = sig * 10000 + (w & 0xFF) * 100 + (w >> 16);
+        if (sr_is_dec4(w)) {
+            sig = sig * 10000 + sr_dec4(w);
             p += 4;
-        }
-        while ((d = (u8)(*p - '0')) <= 9) {
+            if ((d = (u8)(*p - '0')) > 9) goto done;
             sig = sig * 10 + d;
             p++;
+            if ((d = (u8)(*p - '0')) > 9) goto done;
+            sig = sig * 10 + d;
+            p++;
+            if ((d = (u8)(*p - '0')) > 9) goto done;
+            sig = sig * 10 + d;
+            p++;
+            if ((d = (u8)(*p - '0')) > 9) goto done;
+            if ((u8)(p[1] - '0') <= 9) {
+                return sr_parse_real_long(cur, p, sig, out);
+            }
+            sig = sig * 10 + d;
+            p++;
+        } else {
+            while ((d = (u8)(*p - '0')) <= 9) {
+                sig = sig * 10 + d;
+                p++;
+            }
         }
-        /* at most 9 or 15 digits plus the decimal point */
+done:
         frac = (usize)(p - digits);
-        if (unlikely(!frac || (usize)(p - start) > max_digits + 1)) return NULL;
-    } else if (unlikely((usize)(p - start) > (sizeof(usize) == 4 ? 9 : 18))) {
-        return NULL;
+        /* at most 9 or 15 digits plus the decimal point */
+        if (unlikely(!frac || (usize)(p - start) > max_digits + 1)) {
+            return NULL;
+        }
     }
     if (unlikely(!yyjson_impl_sr_char_is(*p, DELIM))) return NULL;
-    if (frac) {
-        f64 val = (f64)(i64)sig / f64_pow10_table[frac];
-        *out = neg ? -val : val;
-    } else {
-        /* integer -0 becomes 0; decimal -0.0 keeps its sign */
-        *out = (f64)(neg ? -(i64)sig : (i64)sig);
-    }
+    *out = (f64)(i64)sig / f64_pow10_table[frac];
+    if (neg) *out = -*out;
     return p;
 #endif
 }
