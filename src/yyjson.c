@@ -12442,40 +12442,20 @@ yyjson_read_code yyjson_sr_get_err(const yyjson_sr *sr, yyjson_read_err *err) {
 #define SR_HAS_AUTOVEC (YYJSON_HAS_AUTOVEC || \
                         (YYJSON_IS_REAL_MSVC && YYJSON_ARCH_X64))
 
-/** Gather the low bit of each byte in memory order. Loading the weights
-    and flags in the same order places the first flag at bit 0. */
-static_inline u32 sr_pack_word(usize flags) {
-    static const u8 weights[] = { 128, 64, 32, 16, 8, 4, 2, 1 };
-    usize mul = word_load(weights + 8 - sizeof(usize));
-    return (u32)((flags * mul) >> (sizeof(usize) * 8 - 8));
-}
-
-#if SR_HAS_AUTOVEC
-static_inline u32 sr_pack_32(const u8 *flags) {
-    usize i;
-    u32 packed = 0;
-    /* unroll the loop to keep `flags` in registers at -O2 */
-#if YYJSON_IS_REAL_GCC && yyjson_gcc_available(12, 0, 0)
-#   pragma GCC unroll 4
-#endif
-    for (i = 0; i < 32; i += sizeof(usize)) {
-        packed |= sr_pack_word(word_load(flags + i) & WORD_01) << i;
-    }
-    return packed;
-}
-#endif
-
 /** Scan 32 bytes for quotes, brackets and backslashes (treats `|` as `\`).
     If none of `[`, `]`, `{`, `}`, `\`, `|` appear, update `in_str` and
-    return false. Uses sum reduction on GCC/MSVC and OR/XOR on Clang for
-    auto-vectorization; unrolling at -O2 avoids spilling `hits`/`qs`. */
+    return false. Otherwise fill `hits` and `qs` (low bit set on match). */
 static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
-                                 u32 *brackets, u32 *quotes) {
+                                 u8 *hits, u8 *qs) {
     usize i;
 #if SR_HAS_AUTOVEC
-    u8 qs[32], hits[32];
+    static const u8 zero[32] = { 0 };
     u8 hit = 0, parity = 0;
+    /* Clang vectorizes OR/XOR; GCC/MSVC use sum, and newer ones fold memcmp */
     bool use_sum = !YYJSON_IS_CLANG;
+    bool use_memcmp = (YYJSON_IS_REAL_GCC && yyjson_gcc_available(13, 0, 0)) ||
+                      (YYJSON_IS_REAL_MSVC && YYJSON_MSC_VER >= 1950);
+    /* unroll to keep `hits`/`qs` in registers at -O2 */
 #if YYJSON_IS_REAL_GCC && yyjson_gcc_available(12, 0, 0)
 #   pragma GCC unroll 2
 #endif
@@ -12488,24 +12468,21 @@ static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
         qs[i] = (u8)-q;
         if (use_sum) {
             /* sum of 0xFF (-1): zero means none, low bit gives parity */
-            hit += hits[i];
+            if (!use_memcmp) hit += hits[i];
             parity += qs[i];
         } else {
             hit |= b;
             parity ^= q;
         }
     }
-    if (!hit) {
+    if (use_memcmp ? !memcmp(hits, zero, sizeof(zero)) : !hit) {
         *in_str ^= parity & 1;
         return false;
     }
-    *brackets = sr_pack_32(hits);
-    *quotes = (use_sum && !parity) ? 0 : sr_pack_32(qs);
     return true;
 #else
     /* fallback for non-autovec targets */
     usize any = 0, odd = 0;
-    u32 bmask = 0, qmask = 0;
     for (i = 0; i < 32; i += sizeof(usize)) {
         usize w = word_load(cur + i);
         usize ascii = WORD_80 & ~w;
@@ -12513,8 +12490,8 @@ static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
         usize x = (w ^ WORD_REP('"')) & ~WORD_80;
         usize q = (WORD_80 - x) & ascii;
         usize b = (v + WORD_REP(0x25)) & ~(v + WORD_REP(0x22)) & ascii;
-        bmask |= sr_pack_word(b >> 7) << i;
-        qmask |= sr_pack_word(q >> 7) << i;
+        word_store(hits + i, b >> 7);
+        word_store(qs + i, q >> 7);
         any |= b;
         odd ^= q;
     }
@@ -12522,8 +12499,6 @@ static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
         *in_str ^= (((odd >> 7) * WORD_01) >> (sizeof(usize) * 8 - 8)) & 1;
         return false;
     }
-    *brackets = bmask;
-    *quotes = qmask;
     return true;
 #endif
 }
@@ -12535,7 +12510,8 @@ static_inline const u8 *sr_find_quote(const u8 *cur, const u8 *end) {
     while ((usize)(end - cur) >= step) {
         usize i;
         u8 hit = 0;
-        for (i = 0; i < step; i++) hit |= (u8)(cur[i] == '"');
+        /* 0xFF mask vectorizes cleanly on GCC and MSVC */
+        for (i = 0; i < step; i++) hit |= (u8)-(cur[i] == '"');
         if (hit) break;
         cur += step;
     }
@@ -12592,52 +12568,42 @@ static_noinline const u8 *sr_skip_ctn_blocks(const u8 *cur, const u8 *end,
     usize in_str = 0;
 
     while ((usize)(end - cur) >= 32) {
-        u32 brackets, strings;
-        if (!sr_scan_block(cur, &in_str, &brackets, &strings)) {
+        u8 hits[32], qs[32];
+        usize i;
+        if (!sr_scan_block(cur, &in_str, hits, qs)) {
             cur += 32;
             continue;
         }
 
-        if (!(strings | (u32)in_str)) {
-            /* no quotes in this block, so every odd hit is a real bracket */
-            while (brackets) {
-                u32 off = u64_tz_bits(brackets);
+        /* multiply by WORD_01 to count quotes per byte (low bit = parity);
+           unroll to keep `hits`/`qs` in registers at -O2 */
+#if YYJSON_IS_REAL_GCC && yyjson_gcc_available(12, 0, 0)
+#   pragma GCC unroll 4
+#endif
+        for (i = 0; i < 32; i += sizeof(usize)) {
+            usize m = word_load_le(hits + i) & WORD_01;
+            usize q = word_load_le(qs + i) & WORD_01;
+            usize s = q * WORD_01;
+            while (m) {
+                u32 bit = u64_tz_bits(m);
+                usize off = i + (bit >> 3);
                 u8 c = cur[off];
-                brackets &= brackets - 1;
-                if (c & 1) {
+                m &= m - 1;
+                if (((s >> bit) ^ in_str) & 1) {
+                    if (unlikely(c == '\\')) {
+                        out->cur = cur + off + 1;
+                        out->nest = nest;
+                        out->state = YYJSON_SR_SKIP_ESC;
+                        return NULL;
+                    }
+                } else if (c & 1) {
+                    /* only brackets are odd; bit 1 distinguishes open/close */
                     nest = nest + (u64)(c & 2) - 1;
                     if (!nest) return cur + off + 1;
                 }
             }
-            cur += 32;
-            continue;
+            in_str ^= (s >> (sizeof(usize) * 8 - 8)) & 1;
         }
-
-        /* prefix XOR marks bytes inside strings; stop on an escape */
-        strings ^= strings << 1;
-        strings ^= strings << 2;
-        strings ^= strings << 4;
-        strings ^= strings << 8;
-        strings ^= strings << 16;
-        strings ^= (u32)0 - (u32)in_str;
-        while (brackets) {
-            u32 off = u64_tz_bits(brackets);
-            u8 c = cur[off];
-            brackets &= brackets - 1;
-            if ((strings >> off) & 1) {
-                if (unlikely(c == '\\')) {
-                    out->cur = cur + off + 1;
-                    out->nest = nest;
-                    out->state = YYJSON_SR_SKIP_ESC;
-                    return NULL;
-                }
-            } else if (c & 1) {
-                /* only brackets are odd; bit 1 distinguishes open and close */
-                nest = nest + (u64)(c & 2) - 1;
-                if (!nest) return cur + off + 1;
-            }
-        }
-        in_str = strings >> 31;
         cur += 32;
     }
     out->cur = cur;

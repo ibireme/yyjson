@@ -10210,8 +10210,8 @@ yyjson_api_inline bool yyjson_sr_obj_read_null(yyjson_sr *sr, const char *key) {
 struct yyjson_sw {
     /* output window */
     uint8_t *cur;             /**< next output byte */
-    uint8_t *lim;             /**< min(buf_end - depth, win_end) */
     uint8_t *win_end;         /**< window end, buf_end for memory */
+    uint8_t *lim;             /**< min(buf_end - depth, win_end) */
 
     /* container stack */
     uint8_t *buf_end;         /**< buffer end, stack grows down */
