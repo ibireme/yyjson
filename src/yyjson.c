@@ -6541,7 +6541,10 @@ yyjson_doc *yyjson_read_fp(FILE *file,
         /* get total file size, may fail */
         if (fseek(file, 0, SEEK_END) == 0) {
             file_size = ftell(file);
-            if (file_size == -1) file_size = 0;
+            /* on Linux ext4, ftell() at SEEK_END on a directory returns
+               LONG_MAX; fall back to streaming read so fread() reports
+               FILE_READ instead of attempting a huge allocation */
+            if (file_size == -1 || file_size == LONG_MAX) file_size = 0;
         }
         /* reset to original position, may fail */
         if (fseek(file, file_pos, SEEK_SET) != 0) file_size = 0;
@@ -6552,14 +6555,17 @@ yyjson_doc *yyjson_read_fp(FILE *file,
     /* read file */
     if (file_size > 0) {
         /* read the entire file in one call */
+        usize read_size;
         dat_size = (usize)file_size;
         buf_size = dat_size + YYJSON_PADDING_SIZE;
         buf = alc.malloc(alc.ctx, buf_size);
         if (buf == NULL) {
             return_err(MEMORY_ALLOCATION, MSG_MALLOC);
         }
-        if (fread_safe(buf, dat_size, file) != dat_size) {
-            return_err(FILE_READ, MSG_FREAD);
+        read_size = fread_safe(buf, dat_size, file);
+        if (read_size != dat_size) {
+            if (ferror(file)) return_err(FILE_READ, MSG_FREAD);
+            dat_size = read_size;
         }
     } else {
         /* failed to get file size, read it as a stream */
