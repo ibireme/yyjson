@@ -3700,7 +3700,8 @@ static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
             /* unclosed multiline comment */
             return true;
         }
-        if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER &&
+        if ((code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER ||
+             code == YYJSON_READ_ERROR_UNEXPECTED_CONTENT) &&
             *cur == '/' && cur + 1 == eof) {
             /* truncated beginning of comment */
             return true;
