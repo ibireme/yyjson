@@ -6597,6 +6597,9 @@ yyjson_doc *yyjson_read_fp(FILE *file,
     }
 
     /* read JSON */
+    if (unlikely(!dat_size)) {
+        return_err(EMPTY_CONTENT, "input data is empty");
+    }
     memset((u8 *)buf + dat_size, 0, YYJSON_PADDING_SIZE);
     flg |= YYJSON_READ_INSITU;
     doc = yyjson_read_opts((char *)buf, dat_size, flg, &alc, err);
