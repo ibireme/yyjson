@@ -547,6 +547,54 @@ static void test_read_err_code(void) {
             }
         }
     }
+
+    // leading-dot number error position must report UNEXPECTED_END at EOF
+    // and INVALID_NUMBER at the unexpected character after '.'
+    {
+        const char *dot_inputs[] = {
+            ".", "-.", "+.", "[.", "[-.", "[+.", "[\n  .", "{\"a\":.",
+            ".a", ".-1", ".+1", "..1", "[-.]", "1e.", "0x."
+        };
+        const yyjson_read_code dot_codes[] = {
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_UNEXPECTED_END,
+            YYJSON_READ_ERROR_INVALID_NUMBER,
+            YYJSON_READ_ERROR_INVALID_NUMBER,
+            YYJSON_READ_ERROR_INVALID_NUMBER,
+            YYJSON_READ_ERROR_INVALID_NUMBER,
+            YYJSON_READ_ERROR_INVALID_NUMBER,
+            YYJSON_READ_ERROR_INVALID_NUMBER,
+            YYJSON_READ_ERROR_INVALID_NUMBER
+        };
+        const usize dot_pos[] = {
+            1, 2, 2, 2, 3, 3, 5, 6,
+            1, 1, 1, 1, 3, 2, 2
+        };
+        for (usize i = 0; i < yy_nelems(dot_inputs); i++) {
+            yyjson_read_flag flg = YYJSON_READ_ALLOW_EXT_NUMBER;
+            for (int raw = 0; raw < 2; raw++) {
+                if (raw) flg |= YYJSON_READ_NUMBER_AS_RAW;
+                str = dot_inputs[i];
+                memset(&err, -1, sizeof(err));
+                yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str),
+                                                 flg, NULL, &err));
+                yy_assert(err.code == dot_codes[i]);
+                yy_assert(err.pos == dot_pos[i]);
+            }
+        }
+        // without EXT_NUMBER, leading '.' is immediately invalid at pos 0
+        str = ".";
+        memset(&err, -1, sizeof(err));
+        yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str), 0, NULL, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_NUMBER);
+        yy_assert(err.pos == 0);
+    }
 #endif
 
 

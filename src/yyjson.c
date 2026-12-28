@@ -3390,8 +3390,9 @@ static_noinline bool read_num_raw(u8 **ptr, u8 **pre, yyjson_read_flag flg,
                 cur++;
                 continue;
             }
-            if (*cur == '.' && char_is_digit(cur[1])) { /* e.g. '.123' */
-                goto read_double;
+            if (*cur == '.') {
+                if (char_is_digit(cur[1])) goto read_double; /* e.g. '.123' */
+                return_err(cur + 1, "no digit after decimal point");
             }
         }
         if (has_allow(INF_AND_NAN)) {
@@ -4054,8 +4055,9 @@ static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
                     cur++;
                     continue;
                 }
-                if (*cur == '.' && char_is_digit(cur[1])) { /* e.g. '.123' */
-                    goto leading_dot;
+                if (*cur == '.') {
+                    if (char_is_digit(cur[1])) goto leading_dot; /* e.g. '.123' */
+                    return_err(cur + 1, "no digit after decimal point");
                 }
             }
             if (has_allow(INF_AND_NAN)) {
@@ -4675,8 +4677,9 @@ static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
                 sig = (u8)(*cur - '0');
                 continue;
             }
-            if (*cur == '.' && char_is_num(cur[1])) { /* no integer part */
-                goto read_double; /* e.g. '.123' */
+            if (*cur == '.') {
+                if (char_is_digit(cur[1])) goto read_double; /* e.g. '.123' */
+                return_err(cur + 1, "no digit after decimal point");
             }
         }
         if (has_allow(INF_AND_NAN)) {
