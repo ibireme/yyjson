@@ -3661,9 +3661,18 @@ static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
         if (*cur == '\\') {
             if (len == 1) return true;
             if (len <= 5) {
+                u8 *hex;
                 if (*++cur != 'u') return false;
-                for (++cur; cur < eof; cur++) {
+                hex = ++cur;
+                for (; cur < eof; cur++) {
                     if (!char_is_hex(*cur)) return false;
+                }
+                /* partial low surrogate (DC00...DFFF) cannot complete validly */
+                if (len >= 4 &&
+                    (hex[0] == 'd' || hex[0] == 'D') &&
+                    ((hex[1] >= 'c' && hex[1] <= 'f') ||
+                     (hex[1] >= 'C' && hex[1] <= 'F'))) {
+                    return false;
                 }
                 return true;
             } else if (len <= 11) {
