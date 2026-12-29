@@ -318,6 +318,62 @@ static void test_json_yyjson(void) {
     yy_assert(!yyjson_read_file(NULL, 0, NULL, NULL));
     yy_assert(!yyjson_read_file("...not a valid file...", 0, NULL, &err));
     yy_assert(err.code == YYJSON_READ_ERROR_FILE_OPEN);
+
+    // test read directory fails cleanly without huge allocation
+    {
+        char dir_path[YY_MAX_PATH];
+        yy_path_combine(dir_path, YYJSON_TEST_DATA_PATH, "data", "json", "test_yyjson", NULL);
+        memset(&err, 0, sizeof(err));
+        yy_assert(!yyjson_read_file(dir_path, 0, NULL, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_FILE_OPEN ||
+                  err.code == YYJSON_READ_ERROR_FILE_READ);
+#ifndef _WIN32
+        if (yy_path_is_dir("/tmp")) {
+            memset(&err, 0, sizeof(err));
+            yy_assert(!yyjson_read_file("/tmp", 0, NULL, &err));
+            yy_assert(err.code == YYJSON_READ_ERROR_FILE_OPEN ||
+                      err.code == YYJSON_READ_ERROR_FILE_READ);
+        }
+#endif
+    }
+
+    // test yyjson_read_fp() in text mode ("r") with CRLF line endings
+    // (on Windows text mode, fread translates CRLF to LF and returns fewer
+    // bytes than ftell's raw file size while ferror() is 0)
+    {
+        const char *tmp_path = "__yyjson_test_crlf_tmp__.json";
+        u8 crlf_json[] = "{\r\n\"a\":1,\r\n\"b\":\"ok\"\r\n}";
+        u8 prefixed_json[] = "xx{\r\n\"a\":2\r\n}";
+        FILE *fp;
+        yy_file_delete(tmp_path);
+        yy_assert(yy_file_write(tmp_path, crlf_json, sizeof(crlf_json) - 1));
+
+        fp = yy_file_open(tmp_path, "r");
+        yy_assert(fp != NULL);
+        memset(&err, 0, sizeof(err));
+        doc = yyjson_read_fp(fp, 0, NULL, &err);
+        yy_assert(doc != NULL);
+        yy_assert(err.code == YYJSON_READ_SUCCESS);
+        yy_assert(yyjson_get_int(yyjson_obj_get(yyjson_doc_get_root(doc), "a")) == 1);
+        yy_assert(strcmp(yyjson_get_str(yyjson_obj_get(yyjson_doc_get_root(doc), "b")), "ok") == 0);
+        yyjson_doc_free(doc);
+        fclose(fp);
+
+        // also test reading from a non-zero offset in text mode
+        yy_assert(yy_file_write(tmp_path, prefixed_json, sizeof(prefixed_json) - 1));
+        fp = yy_file_open(tmp_path, "r");
+        yy_assert(fp != NULL);
+        yy_assert(fseek(fp, 2, SEEK_SET) == 0);
+        memset(&err, 0, sizeof(err));
+        doc = yyjson_read_fp(fp, 0, NULL, &err);
+        yy_assert(doc != NULL);
+        yy_assert(err.code == YYJSON_READ_SUCCESS);
+        yy_assert(yyjson_get_int(yyjson_obj_get(yyjson_doc_get_root(doc), "a")) == 2);
+        yyjson_doc_free(doc);
+        fclose(fp);
+
+        yy_file_delete(tmp_path);
+    }
 #endif
 
     // test alloc fail
@@ -1012,11 +1068,41 @@ static void test_incr_split_utf8(void) {
         free(buf);
     }
 }
+
+/* Whitespace that was already skipped must not be scanned again when more data
+   arrives, otherwise long whitespace takes quadratic time. */
+static void test_incr_skipped_whitespace(void) {
+    const char *parts[5][2] = {
+        {"", "[1]"}, {"[", "1]"}, {"{", "\"a\":1}"}, {"{\"a\":", "1}"}, {"[1]", " "}
+    };
+    char buf[64 + YYJSON_PADDING_SIZE];
+    usize i;
+    for (i = 0; i < 5; i++) {
+        usize pre = strlen(parts[i][0]), len;
+        yyjson_read_err err;
+        yyjson_incr_state *state;
+        yyjson_doc *doc;
+        memset(buf, 0, sizeof(buf));
+        sprintf(buf, "%s%32s%s", parts[i][0], "", parts[i][1]);
+        len = strlen(buf);
+        state = yyjson_incr_new(buf, len, YYJSON_READ_INSITU, NULL);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, pre + 32, &err);
+        yy_assert(!doc && err.code == YYJSON_READ_ERROR_MORE);
+        memset(buf + pre, 'X', 32); /* fails if this is read again */
+        doc = yyjson_incr_read(state, len, &err);
+        yy_assertf(doc != NULL, "case %d: %s\n", (int)i, err.msg);
+        yy_assert(yyjson_doc_get_read_size(doc) == len);
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+    }
+}
 #endif
 
 // yyjson incremental with insitu
 static void test_json_incremental(void) {
 #if !YYJSON_DISABLE_INCR_READER
+    test_incr_skipped_whitespace();
     test_incr_split_utf8();
     test_incr_raw_number_terminator();
     test_incr_root_number_truncation();

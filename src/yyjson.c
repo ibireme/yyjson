@@ -6608,7 +6608,10 @@ yyjson_doc *yyjson_read_fp(FILE *file,
         /* get total file size, may fail */
         if (fseek(file, 0, SEEK_END) == 0) {
             file_size = ftell(file);
-            if (file_size == -1) file_size = 0;
+            /* on Linux ext4, ftell() at SEEK_END on a directory returns
+               LONG_MAX; fall back to streaming read so fread() reports
+               FILE_READ instead of attempting a huge allocation */
+            if (file_size == -1 || file_size == LONG_MAX) file_size = 0;
         }
         /* reset to original position, may fail */
         if (fseek(file, file_pos, SEEK_SET) != 0) file_size = 0;
@@ -6619,14 +6622,17 @@ yyjson_doc *yyjson_read_fp(FILE *file,
     /* read file */
     if (file_size > 0) {
         /* read the entire file in one call */
+        usize read_size;
         dat_size = (usize)file_size;
         buf_size = dat_size + YYJSON_DOM_PADDING_SIZE;
         buf = alc.malloc(alc.ctx, buf_size);
         if (buf == NULL) {
             return_err(MEMORY_ALLOCATION, MSG_ALLOC);
         }
-        if (fread_safe(buf, dat_size, file) != dat_size) {
-            return_err(FILE_READ, MSG_FREAD);
+        read_size = fread_safe(buf, dat_size, file);
+        if (read_size != dat_size) {
+            if (ferror(file)) return_err(FILE_READ, MSG_FREAD);
+            dat_size = read_size;
         }
     } else {
         /* failed to get file size, read it as a stream */
@@ -6664,6 +6670,9 @@ yyjson_doc *yyjson_read_fp(FILE *file,
     }
 
     /* read JSON */
+    if (unlikely(!dat_size)) {
+        return_err(EMPTY_CONTENT, MSG_DAT_EMPTY);
+    }
     memset((u8 *)buf + dat_size, 0, YYJSON_DOM_PADDING_SIZE);
     flg |= YYJSON_READ_INSITU;
     doc = yyjson_read_opts((char *)buf, dat_size, flg, &alc, err);
@@ -6997,6 +7006,7 @@ doc_begin:
             if (unlikely(len >= state->buf_len)) {
                 return_err(hdr, EMPTY_CONTENT, MSG_DAT_EMPTY);
             }
+            state->cur = cur;
             goto unexpected_end;
         }
     }
@@ -7143,6 +7153,7 @@ arr_val_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
+        if (unlikely(cur >= end)) goto arr_val_begin; /* save position */
         goto arr_val_continue;
     }
     goto fail_character_val;
@@ -7225,6 +7236,7 @@ obj_key_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
+        if (unlikely(cur >= end)) goto obj_key_begin; /* save position */
         goto obj_key_continue;
     }
     goto fail_character_obj_key;
@@ -7285,6 +7297,7 @@ obj_val_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
+        if (unlikely(cur >= end)) goto obj_val_begin; /* save position */
         goto obj_val_continue;
     }
     goto fail_character_val;
@@ -7339,7 +7352,10 @@ doc_end:
         /* the document is complete for the bytes seen so far, but more input
            is still pending; it may hold trailing content that has to be
            rejected, so request the remaining data before finalizing */
-        if (unlikely(len < state->buf_len)) goto unexpected_end;
+        if (unlikely(len < state->buf_len)) {
+            state->cur = cur;
+            goto unexpected_end;
+        }
     }
 
     *end = saved_end;
@@ -10886,6 +10902,8 @@ static_inline const char *ptr_next_token(const char **ptr, const char *end,
             if (*cur++ == '~') {
                 if (cur == end || (*cur != '0' && *cur != '1')) {
                     *ptr = cur - 1;
+                    *len = 0;
+                    *esc = 0;
                     return NULL;
                 }
                 esc_num++;
@@ -11744,10 +11762,14 @@ yyjson_mut_val *yyjson_merge_patch(yyjson_mut_doc *doc,
             continue;
         }
         mut_key = yyjson_val_mut_copy(doc, key);
-        orig_val = yyjson_obj_getn(orig,
-                                   unsafe_yyjson_get_str(key),
-                                   unsafe_yyjson_get_len(key));
-        merged_val = yyjson_merge_patch(doc, orig_val, patch_val);
+        if (unsafe_yyjson_is_obj(patch_val)) {
+            orig_val = yyjson_obj_getn(orig,
+                                       unsafe_yyjson_get_str(key),
+                                       unsafe_yyjson_get_len(key));
+            merged_val = yyjson_merge_patch(doc, orig_val, patch_val);
+        } else {
+            merged_val = yyjson_val_mut_copy(doc, patch_val);
+        }
         if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) return NULL;
     }
 
@@ -11796,10 +11818,14 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
             continue;
         }
         mut_key = yyjson_mut_val_mut_copy(doc, key);
-        orig_val = yyjson_mut_obj_getn(orig,
-                                       unsafe_yyjson_get_str(key),
-                                       unsafe_yyjson_get_len(key));
-        merged_val = yyjson_mut_merge_patch(doc, orig_val, patch_val);
+        if (unsafe_yyjson_is_obj(patch_val)) {
+            orig_val = yyjson_mut_obj_getn(orig,
+                                           unsafe_yyjson_get_str(key),
+                                           unsafe_yyjson_get_len(key));
+            merged_val = yyjson_mut_merge_patch(doc, orig_val, patch_val);
+        } else {
+            merged_val = yyjson_mut_val_mut_copy(doc, patch_val);
+        }
         if (!yyjson_mut_obj_add(builder, mut_key, merged_val)) return NULL;
     }
 
