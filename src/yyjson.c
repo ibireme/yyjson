@@ -5005,6 +5005,10 @@ skip_ascii:
 
     repeat16_incr(expr_jump)
     src += 16;
+    while ((usize)(eof - src) >= sizeof(usize) &&
+           !word_has_str_esc(word_load(src))) {
+        src += sizeof(usize);
+    }
     goto skip_ascii;
     repeat16_incr(expr_stop)
 
@@ -5202,6 +5206,15 @@ copy_ascii:
 
     byte_move_16(dst, src);
     dst += 16; src += 16;
+    if (quo == '"') {
+        while ((usize)(eof - src) >= sizeof(usize)) {
+            usize w = word_load(src);
+            if (word_has_str_esc(w)) break;
+            word_store(dst, w);
+            dst += sizeof(usize);
+            src += sizeof(usize);
+        }
+    }
     goto copy_ascii;
 
     /*
@@ -5648,6 +5661,12 @@ arr_begin:
     ctn_len = 0;
 
 arr_val_begin:
+    if (likely(char_is_num(*cur))) {
+        val_incr();
+        ctn_len++;
+        if (likely(read_num(&cur, pre, flg, val, &msg))) goto arr_val_end;
+        goto fail_number;
+    }
     if (*cur == '{') {
         cur++;
         goto obj_begin;
@@ -5655,12 +5674,6 @@ arr_val_begin:
     if (*cur == '[') {
         cur++;
         goto arr_begin;
-    }
-    if (char_is_num(*cur)) {
-        val_incr();
-        ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto arr_val_end;
-        goto fail_number;
     }
     if (*cur == '"') {
         val_incr();
@@ -5829,17 +5842,17 @@ obj_key_end:
     goto fail_character_obj_sep;
 
 obj_val_begin:
+    if (likely(char_is_num(*cur))) {
+        val++;
+        ctn_len++;
+        if (likely(read_num(&cur, pre, flg, val, &msg))) goto obj_val_end;
+        goto fail_number;
+    }
     if (*cur == '"') {
         val++;
         ctn_len++;
         if (likely(read_str(&cur, eof, flg, val, &msg))) goto obj_val_end;
         goto fail_string;
-    }
-    if (char_is_num(*cur)) {
-        val++;
-        ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto obj_val_end;
-        goto fail_number;
     }
     if (*cur == '{') {
         cur++;
@@ -5971,10 +5984,10 @@ fail_depth:             return_err(cur, DEPTH, MSG_DEPTH);
 }
 
 /** Read JSON document (accept all style, but optimized for pretty). */
-static_inline yyjson_doc *read_root_pretty(u8 *hdr, u8 *cur, u8 *eof,
-                                           yyjson_alc alc,
-                                           yyjson_read_flag flg,
-                                           yyjson_read_err *err) {
+static_noinline yyjson_doc *read_root_pretty(u8 *hdr, u8 *cur, u8 *eof,
+                                             yyjson_alc alc,
+                                             yyjson_read_flag flg,
+                                             yyjson_read_err *err) {
 #define return_err(_pos, _code, _msg) do { \
     if (is_truncated_end(hdr, _pos, eof, YYJSON_READ_ERROR_##_code, flg)) { \
         err->pos = (usize)(eof - hdr); \
@@ -6076,19 +6089,16 @@ arr_begin:
     ctn = val;
     ctn_len = 0;
     if (*cur == '\n') cur++;
+    else goto arr_val_read;
 
 arr_val_begin:
-#if YYJSON_IS_REAL_GCC
-    while (true) repeat16({
-        if (byte_match_2(cur, "  ")) cur += 2;
+    while (true) repeat8({
+        if (byte_match_4(cur, "    ")) cur += 4;
         else break;
     })
-#else
-    while (true) repeat16({
-        if (likely(byte_match_2(cur, "  "))) cur += 2;
-        else break;
-    })
-#endif
+    if (byte_match_2(cur, "  ")) cur += 2;
+    if (*cur == ' ') cur++;
+arr_val_read:
 
     if (*cur == '{') {
         cur++;
@@ -6139,7 +6149,8 @@ arr_val_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        while (*++cur == '\t');
+        if (*cur == '\n') cur++;
         goto arr_val_begin;
     }
     if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
@@ -6167,7 +6178,8 @@ arr_val_end:
     }
     if (*cur == ',') {
         cur++;
-        goto arr_val_begin;
+        if (*cur == ' ') cur++;
+        goto arr_val_read;
     }
     if (*cur == ']') {
         cur++;
@@ -6225,17 +6237,12 @@ obj_begin:
     if (*cur == '\n') cur++;
 
 obj_key_begin:
-#if YYJSON_IS_REAL_GCC
-    while (true) repeat16({
-        if (byte_match_2(cur, "  ")) cur += 2;
+    while (true) repeat8({
+        if (byte_match_4(cur, "    ")) cur += 4;
         else break;
     })
-#else
-    while (true) repeat16({
-        if (likely(byte_match_2(cur, "  "))) cur += 2;
-        else break;
-    })
-#endif
+    if (byte_match_2(cur, "  ")) cur += 2;
+    if (*cur == ' ') cur++;
     if (likely(*cur == '"')) {
         val_incr();
         ctn_len++;
@@ -6250,7 +6257,8 @@ obj_key_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        while (*++cur == '\t');
+        if (*cur == '\n') cur++;
         goto obj_key_begin;
     }
     if (has_allow(SINGLE_QUOTED_STR) && *cur == '\'') {
@@ -6280,6 +6288,11 @@ obj_key_end:
     }
     if (*cur == ':') {
         cur++;
+        goto obj_val_begin;
+    }
+    if (byte_match_2(cur, " :")) {
+        cur += 2;
+        if (*cur == ' ') cur++;
         goto obj_val_begin;
     }
     if (char_is_space(*cur)) {
@@ -9037,22 +9050,13 @@ static_inline u8 *write_raw(u8 *cur, const u8 *raw, usize raw_len) {
  */
 static_inline u8 *write_str_noesc(u8 *cur, const u8 *str, usize str_len) {
     *cur++ = '"';
-    while (str_len >= 16) {
-        byte_copy_16(cur, str);
-        cur += 16;
-        str += 16;
-        str_len -= 16;
+    if (str_len < 4) {
+        usize i;
+        for (i = 0; i < str_len; i++) cur[i] = str[i];
+    } else {
+        byte_copy_fast(cur, str, str_len);
     }
-    while (str_len >= 4) {
-        byte_copy_4(cur, str);
-        cur += 4;
-        str += 4;
-        str_len -= 4;
-    }
-    while (str_len) {
-        *cur++ = *str++;
-        str_len -= 1;
-    }
+    cur += str_len;
     *cur++ = '"';
     return cur;
 }
@@ -12362,7 +12366,7 @@ static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
         qs[i] = (u8)-q;
         if (use_sum) {
             /* sum of 0xFF (-1): zero means none, low bit gives parity */
-            if (!use_memcmp) hit += hits[i];
+            hit += hits[i];
             parity += qs[i];
         } else {
             hit |= b;
