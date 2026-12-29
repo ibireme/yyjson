@@ -142,6 +142,11 @@ uint32_t yyjson_version(void) {
 #   error DISABLE_FAST_FP_CONV and FREESTANDING cannot be used together
 #endif
 
+/* yyjson.h does not include <stdio.h> if YYJSON_DISABLE_FILE is set */
+#if YYJSON_DISABLE_FAST_FP_CONV
+#include <stdio.h> /* for snprintf, sprintf */
+#endif
+
 /* Inf and NaN */
 #ifndef INFINITY
 #    ifndef HUGE_VAL
