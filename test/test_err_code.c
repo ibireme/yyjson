@@ -582,6 +582,35 @@ static void test_read_err_code(void) {
     yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
     yy_assert(err.pos == 7);
 
+    // partial low surrogate prefixes cannot complete validly
+    {
+        const char *inv_prefixes[] = {
+            "\"\\uDC", "\"\\udc", "\"\\uDc", "\"\\udC", "\"\\uDC0",
+            "\"\\uDD", "\"\\uDE", "\"\\uDF", "\"\\uDF0", "\"\\uDFF"
+        };
+        const char *trunc_prefixes[] = {
+            "\"\\uD", "\"\\ud", "\"\\uD7", "\"\\uD7F", "\"\\uD8",
+            "\"\\uD80", "\"\\uDB", "\"\\uDBF", "\"\\uE", "\"\\uEC0",
+            "\"\\uD800\\uDC", "\"\\uD800\\uDC0"
+        };
+        usize i;
+        for (i = 0; i < sizeof(inv_prefixes) / sizeof(inv_prefixes[0]); i++) {
+            str = inv_prefixes[i];
+            memset(&err, -1, sizeof(err));
+            yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str), 0, NULL, &err));
+            yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
+            yy_assert(err.pos == 1);
+        }
+        for (i = 0; i < sizeof(trunc_prefixes) / sizeof(trunc_prefixes[0]); i++) {
+            str = trunc_prefixes[i];
+            len = strlen(str);
+            memset(&err, -1, sizeof(err));
+            yyjson_doc_free(yyjson_read_opts((char *)str, len, 0, NULL, &err));
+            yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
+            yy_assert(err.pos == len);
+        }
+    }
+
 #if !YYJSON_DISABLE_INCR_READER
     str = "\"\\uDC00\"";
     memset(&err, -1, sizeof(err));
@@ -593,6 +622,28 @@ static void test_read_err_code(void) {
     }
     yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
     yy_assert(err.pos == 1);
+
+    str = "\"\\uDC0\"";
+    memset(&err, -1, sizeof(err));
+    {
+        yyjson_incr_state *state = yyjson_incr_new((char *)str, 7, 0, NULL);
+        yy_assert(state);
+        yyjson_doc_free(yyjson_incr_read(state, 6, &err));
+        yyjson_incr_free(state);
+    }
+    yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
+    yy_assert(err.pos == 1);
+
+    str = "\"\\uD800\\uDC0\"";
+    memset(&err, -1, sizeof(err));
+    {
+        yyjson_incr_state *state = yyjson_incr_new((char *)str, 13, 0, NULL);
+        yy_assert(state);
+        yyjson_doc_free(yyjson_incr_read(state, 12, &err));
+        yyjson_incr_free(state);
+    }
+    yy_assert(err.code == YYJSON_READ_ERROR_MORE);
+    yy_assert(err.pos == 12);
 #endif
 
     // invalid 1-byte UTF-8
