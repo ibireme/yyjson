@@ -1469,6 +1469,11 @@ static void test_write_flags(void) {
         yy_assert(yyjson_is_real(&val));
         yy_assert((val.tag >> 32) == YYJSON_WRITE_FP_TO_FIXED(0));
 
+        /// out-of-range precision is rejected, format unchanged
+        yy_assert(!yyjson_set_fp_to_fixed(&val, 16));
+        yy_assert(!yyjson_set_fp_to_fixed(&val, -1));
+        yy_assert((val.tag >> 32) == YYJSON_WRITE_FP_TO_FIXED(0));
+
         /// set to float
         yyjson_set_fp_to_float(&val, true);
         yy_assert(yyjson_is_real(&val));
@@ -1496,6 +1501,11 @@ static void test_write_flags(void) {
         yy_assert((val.tag >> 32) == YYJSON_WRITE_FP_TO_FIXED(12));
         yyjson_mut_set_fp_to_fixed(&val, 0);
         yy_assert(yyjson_mut_is_real(&val));
+        yy_assert((val.tag >> 32) == YYJSON_WRITE_FP_TO_FIXED(0));
+
+        /// out-of-range precision is rejected, format unchanged
+        yy_assert(!yyjson_mut_set_fp_to_fixed(&val, 16));
+        yy_assert(!yyjson_mut_set_fp_to_fixed(&val, -1));
         yy_assert((val.tag >> 32) == YYJSON_WRITE_FP_TO_FIXED(0));
 
         /// set to float

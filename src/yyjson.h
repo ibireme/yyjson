@@ -2141,7 +2141,8 @@ yyjson_api_inline bool yyjson_set_double(yyjson_val *val, double num);
 yyjson_api_inline bool yyjson_set_real(yyjson_val *val, double num);
 
 /** Set the floating-point number's output format to fixed-point notation.
-    Returns false if `val` is NULL or is not real type.
+    The `prec` ranges from 0 to 15, where 0 clears the fixed-point format.
+    Returns false if `val` is NULL, is not real type, or `prec` is out of range.
     @see YYJSON_WRITE_FP_TO_FIXED flag.
     @warning This will modify the `immutable` value, use with caution. */
 yyjson_api_inline bool yyjson_set_fp_to_fixed(yyjson_val *val, int prec);
@@ -2748,7 +2749,8 @@ yyjson_api_inline bool yyjson_mut_set_double(yyjson_mut_val *val, double num);
 yyjson_api_inline bool yyjson_mut_set_real(yyjson_mut_val *val, double num);
 
 /** Set the floating-point number's output format to fixed-point notation.
-    Returns false if `val` is NULL or is not real type.
+    The `prec` ranges from 0 to 15, where 0 clears the fixed-point format.
+    Returns false if `val` is NULL, is not real type, or `prec` is out of range.
     @see YYJSON_WRITE_FP_TO_FIXED flag.
     @warning This will modify the `mutable` value, use with caution. */
 yyjson_api_inline bool yyjson_mut_set_fp_to_fixed(yyjson_mut_val *val,
@@ -5617,6 +5619,7 @@ yyjson_api_inline bool yyjson_set_real(yyjson_val *val, double num) {
 
 yyjson_api_inline bool yyjson_set_fp_to_fixed(yyjson_val *val, int prec) {
     if (yyjson_unlikely(!yyjson_is_real(val))) return false;
+    if (yyjson_unlikely(prec < 0 || prec > 15)) return false;
     unsafe_yyjson_set_fp_to_fixed(val, prec);
     return true;
 }
@@ -6178,6 +6181,7 @@ yyjson_api_inline bool yyjson_mut_set_real(yyjson_mut_val *val, double num) {
 yyjson_api_inline bool yyjson_mut_set_fp_to_fixed(yyjson_mut_val *val,
                                                   int prec) {
     if (yyjson_unlikely(!yyjson_mut_is_real(val))) return false;
+    if (yyjson_unlikely(prec < 0 || prec > 15)) return false;
     unsafe_yyjson_set_fp_to_fixed(val, prec);
     return true;
 }
