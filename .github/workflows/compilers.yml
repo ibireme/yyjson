@@ -477,6 +477,11 @@ jobs:
     - name: Setup Emscripten
       uses: mymindstorm/setup-emsdk@v16
 
+    - name: Hosted (compile + run without optimization)
+      run: |
+        emcc -O0 -std=c17 -I./src src/yyjson.c test/compile_smoke.c -o smoke_debug.js
+        node smoke_debug.js
+
     - name: Hosted (compile + run)
       run: |
         emcc -O2 -std=c17 -I./src src/yyjson.c test/compile_smoke.c -o test_smoke.js

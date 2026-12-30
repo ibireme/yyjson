@@ -10,7 +10,22 @@ This document contains all the API usage and examples for the yyjson library.
 
 All public functions and structs are prefixed with `yyjson_`, and all constants are prefixed with `YYJSON_`.
 
-## API for immutable/mutable data
+
+## API for DOM and streaming
+
+The library provides two ways to work with JSON:
+
+|               | DOM                        | Streaming                             |
+|---------------|----------------------------|---------------------------------------|
+| Read          | `yyjson_read*`             | `yyjson_sr_*`                         |
+| Write / build | `yyjson_write*`            | `yyjson_sw_*`                         |
+| Memory        | Grows with document size   | Can stay constant as input grows      |
+| Access        | Random access after parsing| Forward-only, one pass                |
+
+Use the DOM API when you need random access or need to modify the document.<br/>
+Use the streaming API to read selected values in one pass or write JSON without building a document. See `Streaming JSON` for details.
+
+## API for DOM data
 
 The library has 2 types of data structures: immutable and mutable:
 
@@ -23,10 +38,10 @@ When reading a JSON, yyjson returns immutable documents and values.<br/>
 When building a JSON, yyjson creates mutable documents and values.<br/>
 The document holds the memory for all its JSON values and strings.<br/>
 
-For most immutable APIs, you can just add a `mut` after `yyjson_` to get the mutable version, for example:
+For most immutable APIs, you can just add `mut_` after `yyjson_` to get the mutable version, for example:
 ```c
-char *yyjson_write(yyjson_doc *doc, ...);
-char *yyjson_mut_write(yyjson_mut_doc *doc, ...);
+char *yyjson_write(const yyjson_doc *doc, yyjson_write_flag flg, size_t *len);
+char *yyjson_mut_write(const yyjson_mut_doc *doc, yyjson_write_flag flg, size_t *len);
 
 bool yyjson_is_str(const yyjson_val *val);
 bool yyjson_mut_is_str(const yyjson_mut_val *val);
@@ -36,17 +51,17 @@ The library also provides some functions to convert values between immutable and
 
 ```c
 // doc -> mut_doc
-yyjson_mut_doc *yyjson_doc_mut_copy(const yyjson_doc *doc, ...);
+yyjson_mut_doc *yyjson_doc_mut_copy(const yyjson_doc *doc, const yyjson_alc *alc);
 // val -> mut_val
-yyjson_mut_val *yyjson_val_mut_copy(const yyjson_val *val, ...);
+yyjson_mut_val *yyjson_val_mut_copy(yyjson_mut_doc *doc, const yyjson_val *val);
 
 // mut_doc -> doc
-yyjson_doc *yyjson_mut_doc_imut_copy(const yyjson_mut_doc *doc, ...);
-// mut_val -> val
-yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *val, ...);
+yyjson_doc *yyjson_mut_doc_imut_copy(const yyjson_mut_doc *doc, const yyjson_alc *alc);
+// mut_val -> doc
+yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *val, const yyjson_alc *alc);
 ```
 
-## API for string
+## API for DOM string
 The library supports strings with or without null-terminator (`\0`).<br/>
 When you need to use a string without a null-terminator or when you explicitly know the length of the string, you can use the function that ends with `n`, for example:
 ```c
@@ -58,12 +73,12 @@ bool yyjson_equals_strn(const yyjson_val *val, const char *str, size_t len);
 
 When creating JSON, yyjson treats strings as constants for better performance. However, if your string will be modified, you should use a function with a `cpy` to copy the string to the document, for example:
 ```c
-// reference only, null-terminated is required
+// reference only, null-terminator is required
 yyjson_mut_val *yyjson_mut_str(yyjson_mut_doc *doc, const char *str);
 // reference only, null-terminator is optional
 yyjson_mut_val *yyjson_mut_strn(yyjson_mut_doc *doc, const char *str, size_t len);
 
-// copied, null-terminated is required
+// copied, null-terminator is required
 yyjson_mut_val *yyjson_mut_strcpy(yyjson_mut_doc *doc, const char *str);
 // copied, null-terminator is optional
 yyjson_mut_val *yyjson_mut_strncpy(yyjson_mut_doc *doc, const char *str, size_t len);
@@ -274,7 +289,7 @@ yyjson_read_err err;
 yyjson_doc *doc = yyjson_read_opts(dat, dat_len, 0, NULL, &err);
 
 if (!doc) {
-    printf("read error: %s, code: %u at byte position: %lu\n",
+    printf("read error: %s, code: %u at byte position: %zu\n",
             err.msg, err.code, err.pos);
     // printed:
     // read error: trailing comma is not allowed, code: 7, at byte position: 40
@@ -293,7 +308,7 @@ yyjson_read_err err = ...;
 
 size_t line, col, chr;
 if (yyjson_locate_pos(dat, dat_len, err.pos, &line, &col, &chr)) {
-    printf("error at line: %lu, column: %lu, character index: %lu\n",
+    printf("error at line: %zu, column: %zu, character index: %zu\n",
            line, col, chr);
     // printed:
     // error at line: 3, column: 5, character index: 32
@@ -319,7 +334,11 @@ The complete list of error codes (`yyjson_read_code`):
 | 12 | `YYJSON_READ_ERROR_FILE_OPEN` | Failed to open a file. |
 | 13 | `YYJSON_READ_ERROR_FILE_READ` | Failed to read a file. |
 | 14 | `YYJSON_READ_ERROR_MORE` | Incomplete input during incremental parsing; state is preserved for continuation. |
-| 15 | `YYJSON_READ_ERROR_DEPTH` | Nesting depth exceeded `YYJSON_READER_DEPTH_LIMIT`. |
+| 15 | `YYJSON_READ_ERROR_DEPTH` | Nesting depth exceeded the reader's effective limit. |
+| 16 | `YYJSON_READ_ERROR_VALUE_LENGTH` | A value is longer than the limit of `yyjson_sr_opts.max_val_len`. |
+| 17 | `YYJSON_READ_ERROR_BUFFER_LIMIT` | The streaming reader buffer is too small (a fixed pool is used up). |
+| 18 | `YYJSON_READ_ERROR_STREAMING_IO` | A streaming input callback or file read failed. |
+| 19 | `YYJSON_READ_ERROR_KEY_NOT_FOUND` | A required key is not found in the rest of the object by `yyjson_sr_obj_read_xxx()`. |
 
 ## Reader flag
 The library provides a set of flags for JSON reader.<br/>
@@ -337,21 +356,21 @@ This is the default flag for JSON reader (RFC-8259 or ECMA-404 compliant):
 - Read floating-point number as `double` with correct rounding.
 - Read integer which cannot fit in `uint64_t` or `int64_t` as `double`.
 - Report error if double number is infinity.
-- Report error if string contains invalid UTF-8 character or BOM.
+- Report error on invalid UTF-8 in strings or a BOM before the document.
 - Report error on trailing commas, comments, `Inf` and `NaN` literals.
 
 ### **YYJSON_READ_INSITU**
 Read the input data in-situ.<br/>
 
-This option allows the reader to modify and use the input data to store string values, which can slightly improve reading speed. However, the caller must ensure that the input data is held until the document is freed. The input data must be padded with at least `YYJSON_PADDING_SIZE` bytes. For example: `[1,2]` should be `[1,2]\0\0\0\0`, input length should be 5.
+This option allows the reader to modify and use the input data to store string values, which can slightly improve reading speed. The caller must keep the input data until the document is freed. The input data and at least `YYJSON_PADDING_SIZE` bytes after it must be writable. The input length does not include the padding.
 
 Sample code:
 
 ```c
 size_t dat_len = ...;
-char *buf = malloc(dat_len + YYJSON_PADDING_SIZE); // create a buffer larger than (len + 4)
+char *buf = malloc(dat_len + YYJSON_PADDING_SIZE); // reserve input padding
 read_from_socket(buf, ...);
-memset(buf + dat_len, 0, YYJSON_PADDING_SIZE); // set 4-byte padding after data
+memset(buf + dat_len, 0, YYJSON_PADDING_SIZE); // set zero padding after data
 
 yyjson_doc *doc = yyjson_read_opts(buf, dat_len, YYJSON_READ_INSITU, NULL, NULL);
 if (doc) {...}
@@ -546,8 +565,9 @@ Sample code 1:
 ```c
 yyjson_doc *doc = yyjson_read("[1,2,3]", 7, 0);
 char *json = yyjson_write(doc, YYJSON_WRITE_PRETTY, NULL);
-printf("%s\n", json);
+if (json) printf("%s\n", json);
 free(json);
+yyjson_doc_free(doc);
 ```
 
 Sample code 2:
@@ -560,8 +580,9 @@ yyjson_mut_arr_add_int(doc, arr, 2);
 yyjson_mut_arr_add_int(doc, arr, 3);
 
 char *json = yyjson_mut_write(doc, YYJSON_WRITE_PRETTY, NULL);
-printf("%s\n", json);
+if (json) printf("%s\n", json);
 free(json);
+yyjson_mut_doc_free(doc);
 ```
 
 ## Write JSON to file
@@ -587,8 +608,9 @@ Sample code:
 
 ```c
 yyjson_doc *doc = yyjson_read_file("/tmp/test.json", 0, NULL, NULL);
-bool suc = yyjson_write_file("tmp/test.json", doc, YYJSON_WRITE_PRETTY, NULL, NULL);
+bool suc = yyjson_write_file("/tmp/test.json", doc, YYJSON_WRITE_PRETTY, NULL, NULL);
 if (suc) printf("OK");
+yyjson_doc_free(doc);
 ```
 
 ## Write JSON to file pointer
@@ -695,7 +717,7 @@ char *json = yyjson_write_opts(doc, YYJSON_WRITE_PRETTY | YYJSON_WRITE_ESCAPE_UN
 
 // get result
 if (json) {
-    printf("suc: %lu\n%s\n", len, json);
+    printf("suc: %zu\n%s\n", len, json);
 } else {
     printf("err: %u msg:%s\n", err.code, err.msg);
 }
@@ -714,7 +736,9 @@ The complete list of error codes (`yyjson_write_code`):
 | 5 | `YYJSON_WRITE_ERROR_FILE_OPEN` | Failed to open a file. |
 | 6 | `YYJSON_WRITE_ERROR_FILE_WRITE` | Failed to write a file. |
 | 7 | `YYJSON_WRITE_ERROR_INVALID_STRING` | Invalid unicode in string. |
-| 8 | `YYJSON_WRITE_ERROR_DEPTH` | Nesting depth exceeded `YYJSON_WRITER_DEPTH_LIMIT`. |
+| 8 | `YYJSON_WRITE_ERROR_DEPTH` | Nesting depth exceeded the writer's effective limit. |
+| 9 | `YYJSON_WRITE_ERROR_BUFFER_LIMIT` | The streaming writer's memory buffer is full, or its pool is too small. |
+| 10 | `YYJSON_WRITE_ERROR_STREAMING_IO` | A streaming output callback reported an error. |
 
 
 ## Writer flag
@@ -746,7 +770,7 @@ Escape unicode as `\uXXXX`, making the output ASCII-only, for example:
 
 ```json
 ["Alizée, 😊"]
-["Aliz\\u00E9e, \\uD83D\\uDE0A"]
+["Aliz\u00E9e, \uD83D\uDE0A"]
 ```
 
 ### **YYJSON_WRITE_LOWERCASE_HEX**
@@ -1202,7 +1226,8 @@ yyjson_mut_obj_add(root, key, name1);
 yyjson_mut_doc_set_root(doc, root);
 
 // Write to JSON string
-const char *json = yyjson_mut_write(doc, 0, NULL);
+char *json = yyjson_mut_write(doc, 0, NULL);
+free(json);
 
 // Free the memory of doc and all values created from this doc.
 yyjson_mut_doc_free(doc);
@@ -1250,7 +1275,7 @@ yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *val, const yyjson_alc
 ```
 
 ## JSON Value Creation
-The following functions are used to create mutable JSON value,
+The following functions are used to create a mutable JSON value,
 the value's memory is held by the document.<br/>
 
 ```c
@@ -1277,30 +1302,30 @@ yyjson_mut_val *yyjson_mut_strncpy(yyjson_mut_doc *doc, const char *str, size_t 
 
 
 ## JSON Array Creation
-The following functions are used to create mutable JSON array.<br/>
+The following functions are used to create a mutable JSON array.<br/>
 
 ```c
 // Creates and returns an empty mutable array, returns NULL on error.
 yyjson_mut_val *yyjson_mut_arr(yyjson_mut_doc *doc);
 
 // Creates and returns a mutable array with a C array.
-yyjson_mut_val *yyjson_mut_arr_with_bool(yyjson_mut_doc *doc, bool *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint(yyjson_mut_doc *doc, int64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint(yyjson_mut_doc *doc, uint64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_real(yyjson_mut_doc *doc, double *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint8(yyjson_mut_doc *doc, int8_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint16(yyjson_mut_doc *doc, int16_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint32(yyjson_mut_doc *doc, int32_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_sint64(yyjson_mut_doc *doc, int64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint8(yyjson_mut_doc *doc, uint8_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint16(yyjson_mut_doc *doc, uint16_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint32(yyjson_mut_doc *doc, uint32_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_uint64(yyjson_mut_doc *doc, uint64_t *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_float(yyjson_mut_doc *doc, float *vals, size_t count);
-yyjson_mut_val *yyjson_mut_arr_with_double(yyjson_mut_doc *doc, double *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_bool(yyjson_mut_doc *doc, const bool *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint(yyjson_mut_doc *doc, const int64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint(yyjson_mut_doc *doc, const uint64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_real(yyjson_mut_doc *doc, const double *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint8(yyjson_mut_doc *doc, const int8_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint16(yyjson_mut_doc *doc, const int16_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint32(yyjson_mut_doc *doc, const int32_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_sint64(yyjson_mut_doc *doc, const int64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint8(yyjson_mut_doc *doc, const uint8_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint16(yyjson_mut_doc *doc, const uint16_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint32(yyjson_mut_doc *doc, const uint32_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_uint64(yyjson_mut_doc *doc, const uint64_t *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_float(yyjson_mut_doc *doc, const float *vals, size_t count);
+yyjson_mut_val *yyjson_mut_arr_with_double(yyjson_mut_doc *doc, const double *vals, size_t count);
 // sample code:
 int32_t vals[3] = {-1, 0, 1};
-yyjson_mut_val *arr = yyjson_mut_arr_with_sint32(doc, vals, 3);
+yyjson_mut_val *arr1 = yyjson_mut_arr_with_sint32(doc, vals, 3);
 
 // Creates and returns a mutable array with strings,
 // the strings should be encoded as UTF-8.
@@ -1310,7 +1335,7 @@ yyjson_mut_val *yyjson_mut_arr_with_strcpy(yyjson_mut_doc *doc, const char **val
 yyjson_mut_val *yyjson_mut_arr_with_strncpy(yyjson_mut_doc *doc, const char **vals, const size_t *lens, size_t count);
 // sample code:
 const char *strs[3] = {"Jan", "Feb", "Mar"};
-yyjson_mut_val *arr = yyjson_mut_arr_with_str(doc, strs, 3);
+yyjson_mut_val *arr2 = yyjson_mut_arr_with_str(doc, strs, 3);
 ```
 
 ## JSON Array Modification
@@ -1380,7 +1405,7 @@ yyjson_mut_val *yyjson_mut_arr_add_obj(yyjson_mut_doc *doc, yyjson_mut_val *arr)
 ```
 
 ## JSON Object Creation
-The following functions are used to create mutable JSON object.<br/>
+The following functions are used to create a mutable JSON object.<br/>
 
 ```c
 // Creates and returns a mutable object, returns NULL on error.
@@ -1424,9 +1449,10 @@ bool yyjson_mut_obj_add(yyjson_mut_val *obj, yyjson_mut_val *key, yyjson_mut_val
 // Note that this function takes a linear search time.
 bool yyjson_mut_obj_put(yyjson_mut_val *obj, yyjson_mut_val *key, yyjson_mut_val *val);
 
-// Removes a key-value pair from the object with a given key.
+// Removes all key-value pairs for the given key.
+// Returns the first matched value, or NULL if not found.
 // Note that this function takes a linear search time.
-bool yyjson_mut_obj_remove(yyjson_mut_val *obj, yyjson_mut_val *key);
+yyjson_mut_val *yyjson_mut_obj_remove(yyjson_mut_val *obj, yyjson_mut_val *key);
 
 // Removes all key-value pairs in this object.
 bool yyjson_mut_obj_clear(yyjson_mut_val *obj);
@@ -1454,8 +1480,8 @@ yyjson_mut_val *yyjson_mut_obj_add_obj(yyjson_mut_doc *doc, yyjson_mut_val *obj,
 // Convenience API:
 // Removes all key-value pairs for the given key.
 // Note that this function takes a linear search time.
-bool yyjson_mut_obj_remove_str(yyjson_mut_val *obj, const char *key);
-bool yyjson_mut_obj_remove_strn(yyjson_mut_val *obj, const char *key, size_t len);
+yyjson_mut_val *yyjson_mut_obj_remove_str(yyjson_mut_val *obj, const char *key);
+yyjson_mut_val *yyjson_mut_obj_remove_strn(yyjson_mut_val *obj, const char *key, size_t len);
 
 // Convenience API:
 // Replaces all matching keys with the new key.
@@ -1522,7 +1548,7 @@ printf("%s\n", yyjson_get_str(val)); // Ron
 
 yyjson_ptr_err err;
 yyjson_val *val2 = yyjson_doc_ptr_getx(doc, "/", 1, &err);
-if (!val2) printf("err %d: %s\n", err.code, err.msg); // err 3: cannot be resolved
+if (!val2) printf("err %u: %s\n", err.code, err.msg); // err 3: JSON pointer cannot be resolved
 ```
 
 The library also supports modifying JSON values using `JSON Pointer`.
@@ -1586,11 +1612,12 @@ yyjson_mut_doc *doc = ...;
 
 // get error code and message
 yyjson_ptr_err err;
-yyjson_mut_doc_ptr_setx(doc, "/b/99", 4, yyjson_mut_int(doc, 99), true, NULL, &err);
-if (err.code) printf("err: %s\n", err.msg); // err: cannot resolve
+yyjson_mut_doc_ptr_setx(doc, "/b/99", 5, yyjson_mut_int(doc, 99), true, NULL, &err);
+if (err.code) printf("err: %s\n", err.msg); // err: JSON pointer cannot be resolved
 
 // get target value's context
 // perform some operations without reparsing the JSON Pointer
+yyjson_ptr_ctx ctx;
 yyjson_mut_val *val = yyjson_mut_doc_ptr_getx(doc, "/b/0", 4, &ctx, &err);
 if (yyjson_mut_is_null(val)) yyjson_ptr_ctx_remove(&ctx);
 // now: {"a":0,"b":[2,3]}
@@ -1637,6 +1664,806 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
                                        const yyjson_mut_val *orig,
                                        const yyjson_mut_val *patch);
 ```
+
+
+
+---------------
+# Streaming JSON
+
+The streaming API reads and writes JSON one value at a time, without building a document.<br/>
+You can skip unread values, process NDJSON, or write directly to a buffer, file, or callback.<br/>
+Only standard JSON is supported (JSON5 is not supported).
+
+
+## Quick start
+
+Read an object from a JSON string (works with any key order and extra fields):
+
+```c
+const char *json = "{\"title\":\"Up\",\"year\":2009,\"rating\":8.3}";
+yyjson_sv key, title;
+int64_t year = 0;
+double rating = 0;
+
+yyjson_sr sr;
+yyjson_sr_init_mem(&sr, (char *)json, strlen(json), NULL, NULL);
+yyjson_sr_obj_begin(&sr);
+while (yyjson_sr_obj_next(&sr, &key)) {
+    if (yyjson_sv_equals_str(key, "title")) {
+        title = yyjson_sr_read_str(&sr);
+        // use or copy the string before the next read call
+        if (title.ptr) printf("title: %s\n", title.ptr);
+    } else if (yyjson_sv_equals_str(key, "year")) {
+        year = yyjson_sr_read_sint(&sr);
+    } else if (yyjson_sv_equals_str(key, "rating")) {
+        rating = yyjson_sr_read_real(&sr);
+    }
+    // unread values are skipped on the next yyjson_sr_obj_next()
+}
+yyjson_sr_obj_end(&sr);
+
+if (yyjson_sr_finish(&sr)) {
+    printf("year: %d, rating: %.1f\n", (int)year, rating);
+}
+yyjson_sr_free(&sr);
+```
+
+Write an object to a dynamic memory buffer:
+
+```c
+yyjson_sw sw;
+yyjson_sw_init_dyn(&sw, 0, NULL, NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "title", "Up");
+yyjson_sw_obj_write_sint(&sw, "year", 2009);
+yyjson_sw_obj_write_real(&sw, "rating", 8.3);
+yyjson_sw_obj_end(&sw);
+
+if (yyjson_sw_finish(&sw)) {
+    // {"title":"Up","year":2009,"rating":8.3}
+    printf("%s\n", yyjson_sw_get_data(&sw, NULL));
+}
+yyjson_sw_free(&sw);
+```
+
+Both `yyjson_sr` and `yyjson_sw` keep the first error (including init failures), so you can check `yyjson_sr_finish()` or `yyjson_sw_finish()` at the end.
+
+
+## Streaming reader
+
+After initialization, the reader points to the root value.<br/>
+Read the current value directly, or enter an array or object with `yyjson_sr_arr_begin()` / `yyjson_sr_obj_begin()`.<br/>
+Use `yyjson_sr_arr_next()`, `yyjson_sr_obj_next()`, or `yyjson_sr_obj_find()` to advance; any unread value is skipped automatically.
+
+### Initialize a reader from memory
+
+The `src` should be a UTF-8 string, null-terminator is not required. Keep it valid until reading is finished.<br/>
+By default `src` is not modified, so you can cast a `const char *` to `char *`. With `YYJSON_READ_INSITU`, `src` and `YYJSON_PADDING_SIZE` extra bytes after `len` must be writable.<br/>
+The `len` is the byte length of `src`, excluding padding.<br/>
+The `opts` and `alc` can be NULL to use the defaults, see `Streaming memory`.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+bool yyjson_sr_init_mem(yyjson_sr *sr, char *src, size_t len,
+                        const yyjson_sr_opts *opts, const yyjson_alc *alc);
+```
+
+### Initialize a reader from file pointer
+
+The `fp` is the input file pointer. Reading starts at the current file position, and the file is not closed.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+For a pipe or socket where `fread()` may block waiting for more data, use `yyjson_sr_init_cb()` instead.
+
+```c
+bool yyjson_sr_init_fp(yyjson_sr *sr, FILE *fp,
+                       const yyjson_sr_opts *opts, const yyjson_alc *alc);
+```
+
+Sample code:
+
+```c
+FILE *fp = fopen("/tmp/test.json", "rb");
+yyjson_sr sr;
+yyjson_sr_init_fp(&sr, fp, NULL, NULL);
+// read JSON values from &sr ...
+if (!yyjson_sr_finish(&sr)) {
+    // handle read error
+}
+yyjson_sr_free(&sr);
+if (fp) fclose(fp);
+```
+
+### Initialize a reader from callback
+
+The `read` callback fills up to `cap` bytes into `dst` and returns the byte count read, `0` at EOF, or `(size_t)-1` on error.<br/>
+The `ctx` is a user pointer passed to `read`.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+typedef size_t (*yyjson_sr_read_cb)(void *ctx, void *dst, size_t cap);
+
+bool yyjson_sr_init_cb(yyjson_sr *sr, yyjson_sr_read_cb read, void *ctx,
+                       const yyjson_sr_opts *opts, const yyjson_alc *alc);
+```
+
+Sample code:
+
+```c
+static size_t input_read(void *ctx, void *dst, size_t cap) {
+    FILE *fp = (FILE *)ctx;
+    size_t n = fread(dst, 1, cap, fp);
+    if (n < cap && ferror(fp)) return (size_t)-1;
+    return n;
+}
+
+yyjson_sr sr;
+yyjson_sr_init_cb(&sr, input_read, stdin, NULL, NULL);
+// read JSON values from &sr ...
+if (!yyjson_sr_finish(&sr)) {
+    // handle read error
+}
+yyjson_sr_free(&sr);
+```
+
+### Free the reader
+
+Call `yyjson_sr_free()` when the reader is no longer needed.<br/>
+It is safe to call after initialization fails or more than once. Free the reader before initializing it again.
+
+```c
+void yyjson_sr_free(yyjson_sr *sr);
+```
+
+### Read arrays and objects
+
+The following functions are used to traverse arrays and objects:
+
+```c
+// Begin reading an array or object.
+bool yyjson_sr_arr_begin(yyjson_sr *sr);
+bool yyjson_sr_obj_begin(yyjson_sr *sr);
+
+// Move to the next element or member (skips any unread value).
+// Returns false at the end of the container or on error.
+// The `key` is unescaped and null-terminated.
+bool yyjson_sr_arr_next(yyjson_sr *sr);
+bool yyjson_sr_obj_next(yyjson_sr *sr, yyjson_sv *key);
+
+// End reading an array or object (skips any unread content).
+bool yyjson_sr_arr_end(yyjson_sr *sr);
+bool yyjson_sr_obj_end(yyjson_sr *sr);
+
+// Peek the type of the current value from its first byte without consuming it.
+// Returns YYJSON_TYPE_NONE if there is no value, on invalid start byte, or on error.
+yyjson_type yyjson_sr_peek_type(yyjson_sr *sr);
+```
+
+Sample code 1 (sum an array):
+
+```c
+int64_t sum = 0;
+yyjson_sr_arr_begin(&sr);
+while (yyjson_sr_arr_next(&sr)) {
+    sum += yyjson_sr_read_sint(&sr);
+}
+yyjson_sr_arr_end(&sr);
+```
+
+Sample code 2 (array with mixed types):
+
+```c
+yyjson_sr_arr_begin(&sr);
+while (yyjson_sr_arr_next(&sr)) {
+    switch (yyjson_sr_peek_type(&sr)) {
+        case YYJSON_TYPE_STR: handle_str(yyjson_sr_read_str(&sr)); break;
+        case YYJSON_TYPE_NUM: handle_num(yyjson_sr_read_real(&sr)); break;
+        default: yyjson_sr_skip_val(&sr); break;
+    }
+}
+yyjson_sr_arr_end(&sr);
+```
+
+### Read values
+
+Strings and raw JSON text are returned as a `yyjson_sv` string view:
+
+```c
+typedef struct yyjson_sv {
+    const char *ptr;
+    size_t len;
+} yyjson_sv;
+
+yyjson_sv yyjson_sv_make(const char *str, size_t len);
+bool yyjson_sv_equals(yyjson_sv a, yyjson_sv b);
+bool yyjson_sv_equals_str(yyjson_sv sv, const char *str);
+bool yyjson_sv_equals_strn(yyjson_sv sv, const char *str, size_t len);
+```
+
+The following functions read or skip the current value.<br/>
+On error, they return `0`, `false`, `{NULL, 0}`, or a `yyjson_val` with type `YYJSON_TYPE_NONE`:
+
+```c
+// Reads a null-terminated string.
+yyjson_sv yyjson_sr_read_str(yyjson_sr *sr);
+
+// Reads an unsigned or signed integer (no fraction, exponent, or overflow).
+// `yyjson_sr_read_uint()` also rejects a leading minus sign, including `-0`.
+uint64_t yyjson_sr_read_uint(yyjson_sr *sr);
+int64_t yyjson_sr_read_sint(yyjson_sr *sr);
+
+// Reads an integer or a floating-point number as a double.
+// Overflow to infinity reports an error.
+double yyjson_sr_read_real(yyjson_sr *sr);
+
+// Reads a boolean (returns false for both JSON `false` and error;
+// check `yyjson_sr_has_err()` to distinguish them).
+bool yyjson_sr_read_bool(yyjson_sr *sr);
+
+// Reads a `null` value.
+bool yyjson_sr_read_null(yyjson_sr *sr);
+
+// Reads a number or any scalar (non-container) into a `yyjson_val`.
+// Supports `YYJSON_READ_NUMBER_AS_RAW` and `YYJSON_READ_BIGNUM_AS_RAW`.
+yyjson_val yyjson_sr_read_num(yyjson_sr *sr);
+yyjson_val yyjson_sr_read_scalar(yyjson_sr *sr);
+
+// Reads the current value as raw JSON text without validation.
+yyjson_sv yyjson_sr_read_raw(yyjson_sr *sr);
+
+// Skips the current value of any size and depth without extra memory.
+bool yyjson_sr_skip_val(yyjson_sr *sr);
+```
+
+String and raw views returned by the reader (including data inside `yyjson_val`) remain valid only until the reader advances or is freed.<br/>
+Use or copy a key from `yyjson_sr_obj_next()` before reading its value, and copy any string you need before calling `yyjson_sr_arr_end()`, `yyjson_sr_obj_end()`, or `yyjson_sr_finish()`.<br/>
+Strings and keys are null-terminated; raw views may not be null-terminated.
+
+### Find object members
+
+The following functions search forward for a member by key in the current object:
+
+```c
+// Finds a member in the remaining members of the object.
+// Returns false without setting an error if the key is not found.
+bool yyjson_sr_obj_find(yyjson_sr *sr, const char *key);
+bool yyjson_sr_obj_findn(yyjson_sr *sr, const char *key, size_t key_len);
+
+// Finds a required member and reads its value.
+// Reports `YYJSON_READ_ERROR_KEY_NOT_FOUND` if missing, or an error on type mismatch.
+yyjson_sv yyjson_sr_obj_read_str(yyjson_sr *sr, const char *key);
+uint64_t yyjson_sr_obj_read_uint(yyjson_sr *sr, const char *key);
+int64_t yyjson_sr_obj_read_sint(yyjson_sr *sr, const char *key);
+double yyjson_sr_obj_read_real(yyjson_sr *sr, const char *key);
+bool yyjson_sr_obj_read_bool(yyjson_sr *sr, const char *key);
+bool yyjson_sr_obj_read_null(yyjson_sr *sr, const char *key);
+```
+
+Both `yyjson_sr_obj_find()` and `yyjson_sr_obj_read_xxx()` only search forward and skip non-matching members.<br/>
+If a key is not found, `yyjson_sr_obj_find()` moves to the end of the object, so use `yyjson_sr_obj_next()` when key order is unknown or multiple fields are optional.
+
+Sample code 1 (known key order):
+
+```c
+// e.g. { "x":1, "y":2, "z":3 }
+yyjson_sr_obj_begin(&sr);
+uint64_t x = yyjson_sr_obj_read_uint(&sr, "x");
+uint64_t z = yyjson_sr_obj_read_uint(&sr, "z");
+// The search is forward-only, "y" has already been skipped.
+bool found = yyjson_sr_obj_find(&sr, "y"); // false
+yyjson_sr_obj_end(&sr);
+```
+
+Sample code 2 (stream a large array and parse each object with DOM):
+
+```c
+yyjson_sr_arr_begin(&sr);
+while (yyjson_sr_arr_next(&sr)) {
+    // Read one object as raw JSON and parse it with DOM.
+    yyjson_sv raw = yyjson_sr_read_raw(&sr);
+    if (!raw.ptr) break;
+    yyjson_doc *doc = yyjson_read(raw.ptr, raw.len, 0);
+    if (!doc) {
+        // handle DOM read error
+        continue;
+    }
+    yyjson_val *root = yyjson_doc_get_root(doc);
+    const char *title = yyjson_get_str(yyjson_obj_get(root, "title"));
+    if (title) printf("title: %s\n", title);
+    yyjson_doc_free(doc);
+}
+yyjson_sr_arr_end(&sr);
+```
+
+### Read NDJSON and finish
+
+```c
+bool yyjson_sr_doc_next(yyjson_sr *sr);
+bool yyjson_sr_finish(yyjson_sr *sr);
+```
+
+| Use case | `yyjson_sr_doc_next()` | `yyjson_sr_finish()` |
+|----------|------------------------|----------------------|
+| Single document | Not needed | Call at the end (empty input is an error) |
+| NDJSON / multiple documents | Call in a `while` loop | Call after the loop (empty input succeeds) |
+
+All containers must be closed before calling `yyjson_sr_doc_next()` or `yyjson_sr_finish()`. Separate adjacent numbers with whitespace.<br/>
+You may stop early and call `yyjson_sr_free()` without calling `yyjson_sr_finish()`, but file and callback readers may read ahead and discard buffered bytes without rewinding the source.<br/>
+Skipped values are not fully validated, see `Streaming limitations`.
+
+Sample code (NDJSON):
+
+```c
+const char *ndjson = "{\"a\":1}\n{\"a\":2}\n{\"a\":3}\n";
+yyjson_sr sr;
+yyjson_sr_init_mem(&sr, (char *)ndjson, strlen(ndjson), NULL, NULL);
+while (yyjson_sr_doc_next(&sr)) {
+    yyjson_sr_obj_begin(&sr);
+    printf("a: %d\n", (int)yyjson_sr_obj_read_sint(&sr, "a"));
+    yyjson_sr_obj_end(&sr);
+}
+if (!yyjson_sr_finish(&sr)) {
+    // handle read error
+}
+yyjson_sr_free(&sr);
+```
+
+### Streaming reader options
+
+```c
+typedef struct yyjson_sr_opts {
+    yyjson_read_flag flg;
+    size_t max_depth;
+    size_t max_val_len;
+    size_t win_size;
+} yyjson_sr_opts;
+```
+
+Pass NULL to use the default options. The options are copied at initialization.
+
+- `flg`: Reader flags combined with `|`, or 0 for no flags. Supports `YYJSON_READ_INSITU` (`yyjson_sr_init_mem()` only), `YYJSON_READ_NUMBER_AS_RAW`, `YYJSON_READ_BIGNUM_AS_RAW`, and `YYJSON_READ_ALLOW_INVALID_UNICODE`. Other flags are ignored. Use `yyjson_sr_doc_next()` instead of `YYJSON_READ_STOP_WHEN_DONE`.
+- `max_depth`: Max nesting depth, 0 means no limit. If `YYJSON_READER_DEPTH_LIMIT` is set, the smaller limit is used. Skipped containers are not counted.
+- `max_val_len`: Max length of a single value in bytes, 0 means no limit. Strings and keys use decoded length; `yyjson_sr_read_raw()` uses raw text length. Skipped values are not counted, while keys visited during object search are checked.
+- `win_size`: Max bytes requested from each read callback or copied from memory at a time (0 uses the default, currently 16 KiB). Ignored for in-situ memory input. A value can span multiple reads.
+
+Sample code:
+
+```c
+yyjson_sr_opts opts = {0};
+opts.max_depth = 64;
+opts.max_val_len = 1024 * 1024;
+opts.win_size = 64 * 1024;
+
+yyjson_sr sr;
+yyjson_sr_init_fp(&sr, fp, &opts, NULL);
+...
+yyjson_sr_free(&sr);
+```
+
+### Streaming reader error handling
+
+```c
+// Returns true if an error has occurred.
+bool yyjson_sr_has_err(const yyjson_sr *sr);
+
+// Get the error details, returns YYJSON_READ_SUCCESS if there is no error.
+yyjson_read_code yyjson_sr_get_err(const yyjson_sr *sr, yyjson_read_err *err);
+
+// Returns the byte offset from the start of the input.
+uint64_t yyjson_sr_get_pos(const yyjson_sr *sr);
+
+// Returns the number of currently open arrays and objects.
+size_t yyjson_sr_get_depth(const yyjson_sr *sr);
+
+// Returns YYJSON_TYPE_ARR or YYJSON_TYPE_OBJ for the innermost open container,
+// or YYJSON_TYPE_NONE outside a container or on error.
+yyjson_type yyjson_sr_get_ctn_type(const yyjson_sr *sr);
+```
+
+The reader keeps the first error until initialized again.<br/>
+Use `yyjson_sr_has_err()` to check whether a loop ended normally or with an error.
+
+Error codes share `yyjson_read_err` (see `Reader error handling` under `Reading JSON`).<br/>
+`YYJSON_READ_ERROR_VALUE_LENGTH`, `YYJSON_READ_ERROR_BUFFER_LIMIT`, `YYJSON_READ_ERROR_STREAMING_IO`, and `YYJSON_READ_ERROR_KEY_NOT_FOUND` are specific to the streaming reader; `YYJSON_READ_ERROR_DEPTH` is also reported when `max_depth` is exceeded.<br/>
+On 32-bit platforms, use `yyjson_sr_get_pos()` for offsets larger than `SIZE_MAX`.
+
+Sample code:
+
+```c
+if (!yyjson_sr_finish(&sr)) {
+    yyjson_read_err err;
+    yyjson_sr_get_err(&sr, &err);
+    printf("read error: %s, code: %u at byte position: %llu\n",
+           err.msg, err.code, (unsigned long long)yyjson_sr_get_pos(&sr));
+}
+```
+
+
+## Streaming writer
+
+The writer outputs arrays and objects with `yyjson_sw_arr_begin()` / `yyjson_sw_arr_end()` and `yyjson_sw_obj_begin()` / `yyjson_sw_obj_end()`, and writes values with `yyjson_sw_write_xxx()` or `yyjson_sw_obj_write_xxx()`.<br/>
+Commas, colons, and indents are written automatically.
+
+### Initialize a writer to dynamic memory
+
+The `init_cap` is the initial buffer capacity in bytes, including the null-terminator (0 uses the default).<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+The buffer grows as needed, except when using a pool (see `Streaming memory`).<br/>
+After `yyjson_sw_finish()` succeeds, `yyjson_sw_get_data()` returns the null-terminated JSON string (valid until freed or taken with `yyjson_sw_take()`).<br/>
+The `len` receives the output length excluding the null-terminator (pass NULL if not needed).<br/>
+Free the buffer returned by `yyjson_sw_take()` with `free()` or `alc->free()`.
+
+```c
+bool yyjson_sw_init_dyn(yyjson_sw *sw, size_t init_cap,
+                        const yyjson_sw_opts *opts, const yyjson_alc *alc);
+
+const char *yyjson_sw_get_data(const yyjson_sw *sw, size_t *len);
+char *yyjson_sw_take(yyjson_sw *sw, size_t *len);
+```
+
+Sample code (take ownership of the output string):
+
+```c
+yyjson_sw sw;
+yyjson_sw_init_dyn(&sw, 0, NULL, NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "status", "ok");
+yyjson_sw_obj_end(&sw);
+size_t len;
+char *json = yyjson_sw_finish(&sw) ? yyjson_sw_take(&sw, &len) : NULL;
+yyjson_sw_free(&sw);
+if (json) {
+    printf("%s\n", json);
+    free(json);
+}
+```
+
+### Initialize a writer to a fixed buffer
+
+The `buf` is the output buffer, and `cap` is its capacity in bytes.<br/>
+The `opts` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+This function does not allocate memory. Output and the container stack share `buf`, so `cap` must cover the output plus 1 byte for `\0` (otherwise `YYJSON_WRITE_ERROR_BUFFER_LIMIT` is reported).<br/>
+After `yyjson_sw_finish()` succeeds, `buf` is null-terminated; use `yyjson_sw_get_len()` or `yyjson_sw_get_data()` to get the length.
+
+```c
+bool yyjson_sw_init_buf(yyjson_sw *sw, void *buf, size_t cap,
+                        const yyjson_sw_opts *opts);
+```
+
+Sample code:
+
+```c
+char buf[256];
+yyjson_sw sw;
+yyjson_sw_init_buf(&sw, buf, sizeof(buf), NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "status", "ok");
+yyjson_sw_obj_end(&sw);
+if (yyjson_sw_finish(&sw)) {
+    printf("%s\n", buf);
+}
+```
+
+### Initialize a writer to file pointer
+
+The `fp` is the output file pointer. Data is written at the current file position, and the file is not closed. Check `fflush()` or `fclose()` after `yyjson_sw_finish()` to catch stdio write errors.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+bool yyjson_sw_init_fp(yyjson_sw *sw, FILE *fp,
+                       const yyjson_sw_opts *opts, const yyjson_alc *alc);
+```
+
+Sample code:
+
+```c
+FILE *fp = fopen("/tmp/out.json", "wb");
+yyjson_sw sw;
+yyjson_sw_init_fp(&sw, fp, NULL, NULL);
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "status", "ok");
+yyjson_sw_obj_end(&sw);
+bool ok = yyjson_sw_finish(&sw);
+yyjson_sw_free(&sw);
+if (fp && fclose(fp) != 0) ok = false;
+if (!ok) {
+    // handle write error
+}
+```
+
+### Initialize a writer to callback
+
+The `write` callback receives at most `win_size` bytes per call and should return true if all `len` bytes were written.<br/>
+The `ctx` is a user pointer passed to `write`.<br/>
+The `opts` and `alc` can be NULL to use the defaults.<br/>
+Returns true on success, or false if an error occurs.
+
+```c
+typedef bool (*yyjson_sw_write_cb)(void *ctx, const void *src, size_t len);
+
+bool yyjson_sw_init_cb(yyjson_sw *sw, yyjson_sw_write_cb write, void *ctx,
+                       const yyjson_sw_opts *opts, const yyjson_alc *alc);
+```
+
+Sample code:
+
+```c
+static bool output_write(void *ctx, const void *src, size_t len) {
+    return fwrite(src, 1, len, (FILE *)ctx) == len;
+}
+
+yyjson_sw sw;
+yyjson_sw_init_cb(&sw, output_write, stdout, NULL, NULL);
+yyjson_sw_arr_begin(&sw);
+for (size_t i = 0; i < count; i++) {
+    yyjson_sw_write_uint(&sw, values[i]);
+}
+yyjson_sw_arr_end(&sw);
+if (!yyjson_sw_finish(&sw)) {
+    // handle write error
+}
+yyjson_sw_free(&sw);
+```
+
+### Free the writer
+
+Call `yyjson_sw_free()` to release the writer's memory. It is safe to call after initialization fails or more than once. Free the writer before initializing it again.<br/>
+It does not free a buffer taken with `yyjson_sw_take()`, and is optional for `yyjson_sw_init_buf()`.
+
+```c
+void yyjson_sw_free(yyjson_sw *sw);
+```
+
+### Write values
+
+Keys and strings should be UTF-8 (use the `n` suffix to pass an explicit byte length).<br/>
+Invalid UTF-8 reports `YYJSON_WRITE_ERROR_INVALID_STRING` unless `YYJSON_WRITE_ALLOW_INVALID_UNICODE` is set.
+
+```c
+// Containers
+bool yyjson_sw_arr_begin(yyjson_sw *sw);
+bool yyjson_sw_arr_end(yyjson_sw *sw);
+bool yyjson_sw_obj_begin(yyjson_sw *sw);
+bool yyjson_sw_obj_end(yyjson_sw *sw);
+
+// Write an object key (exactly one value must follow).
+bool yyjson_sw_write_key(yyjson_sw *sw, const char *key);
+bool yyjson_sw_write_keyn(yyjson_sw *sw, const char *key, size_t len);
+
+// Write values
+bool yyjson_sw_write_str(yyjson_sw *sw, const char *str);
+bool yyjson_sw_write_strn(yyjson_sw *sw, const char *str, size_t len);
+bool yyjson_sw_write_uint(yyjson_sw *sw, uint64_t val);
+bool yyjson_sw_write_sint(yyjson_sw *sw, int64_t val);
+bool yyjson_sw_write_real(yyjson_sw *sw, double val);
+bool yyjson_sw_write_bool(yyjson_sw *sw, bool val);
+bool yyjson_sw_write_null(yyjson_sw *sw);
+
+// Write a number or scalar from a `yyjson_val` (from `yyjson_sr_read_*` or DOM).
+// RAW values are written without validation or escaping.
+bool yyjson_sw_write_num(yyjson_sw *sw, const yyjson_val *num);
+bool yyjson_sw_write_scalar(yyjson_sw *sw, const yyjson_val *val);
+
+// Write one complete raw JSON value without validation or escaping.
+bool yyjson_sw_write_raw(yyjson_sw *sw, const char *raw);
+bool yyjson_sw_write_rawn(yyjson_sw *sw, const char *raw, size_t len);
+
+// Write an object key and a scalar value in one call.
+bool yyjson_sw_obj_write_str(yyjson_sw *sw, const char *key, const char *str);
+bool yyjson_sw_obj_write_strn(yyjson_sw *sw, const char *key,
+                              const char *str, size_t len);
+bool yyjson_sw_obj_write_uint(yyjson_sw *sw, const char *key, uint64_t val);
+bool yyjson_sw_obj_write_sint(yyjson_sw *sw, const char *key, int64_t val);
+bool yyjson_sw_obj_write_real(yyjson_sw *sw, const char *key, double val);
+bool yyjson_sw_obj_write_bool(yyjson_sw *sw, const char *key, bool val);
+bool yyjson_sw_obj_write_null(yyjson_sw *sw, const char *key);
+```
+
+Calling a function out of order (such as writing a value without a key inside an object, or writing a second root without `yyjson_sw_doc_end()`) reports `YYJSON_WRITE_ERROR_INVALID_PARAMETER`.
+
+Sample code (nested object and array):
+
+```c
+yyjson_sw_obj_begin(&sw);
+yyjson_sw_obj_write_str(&sw, "name", "alice");
+yyjson_sw_obj_write_bool(&sw, "active", true);
+yyjson_sw_write_key(&sw, "scores");
+yyjson_sw_arr_begin(&sw);
+yyjson_sw_write_uint(&sw, 95);
+yyjson_sw_write_uint(&sw, 88);
+yyjson_sw_arr_end(&sw);
+yyjson_sw_obj_end(&sw);
+// {"name":"alice","active":true,"scores":[95,88]}
+```
+
+### Write NDJSON, flush and finish
+
+```c
+bool yyjson_sw_flush(yyjson_sw *sw);
+bool yyjson_sw_doc_end(yyjson_sw *sw);
+bool yyjson_sw_finish(yyjson_sw *sw);
+```
+
+| Use case | `yyjson_sw_doc_end()` | `yyjson_sw_flush()` | `yyjson_sw_finish()` |
+|----------|-----------------------|---------------------|----------------------|
+| Single document | Not needed | Optional | Call at the end |
+| NDJSON batch | Call after each root | Optional | Call after the last `yyjson_sw_doc_end()` |
+| Live stream | Call after each root | Call after each `yyjson_sw_doc_end()` | Call at the end |
+
+- For NDJSON, use compact format (no pretty flags). `yyjson_sw_doc_end()` writes a newline so another root value can follow.
+- `yyjson_sw_flush()` sends buffered bytes to the callback (no-op for memory output; for `FILE *`, also call `fflush(fp)`). Bytes already written to a file or callback cannot be rolled back on error.
+- Always call `yyjson_sw_finish()` after writing at least one value (calling it with no output is an error). With `YYJSON_WRITE_NEWLINE_AT_END`, it appends a newline unless `yyjson_sw_doc_end()` already wrote one. No more writes are allowed afterward.
+
+Sample code (NDJSON):
+
+```c
+yyjson_sw sw;
+yyjson_sw_init_fp(&sw, stdout, NULL, NULL);
+for (size_t i = 1; i <= 3; i++) {
+    yyjson_sw_obj_begin(&sw);
+    yyjson_sw_obj_write_uint(&sw, "a", i);
+    yyjson_sw_obj_end(&sw);
+    yyjson_sw_doc_end(&sw);
+}
+if (!yyjson_sw_finish(&sw)) {
+    // handle write error
+}
+yyjson_sw_free(&sw);
+// {"a":1}\n{"a":2}\n{"a":3}\n
+```
+
+### Streaming writer options
+
+```c
+typedef struct yyjson_sw_opts {
+    yyjson_write_flag flg;
+    size_t max_depth;
+    size_t win_size;
+} yyjson_sw_opts;
+```
+
+Pass NULL to use the default options. The options are copied at initialization.
+
+- `flg`: Writer flags combined with `|`, or 0 for no flags. `YYJSON_WRITE_ALLOW_INF_AND_NAN` and `YYJSON_WRITE_TRAILING_COMMAS` are ignored. NaN and Infinity report an error unless `YYJSON_WRITE_INF_AND_NAN_AS_NULL` is set.
+- `max_depth`: Max nesting depth, 0 means no limit. If `YYJSON_WRITER_DEPTH_LIMIT` is set, the smaller limit is used.
+- `win_size`: Max bytes passed to each write callback (0 uses the default, currently 16 KiB). Ignored by `yyjson_sw_init_dyn()` and `yyjson_sw_init_buf()`. A value can span multiple callbacks.
+
+### Streaming writer error handling
+
+```c
+// Returns true if an error has occurred.
+bool yyjson_sw_has_err(const yyjson_sw *sw);
+
+// Get the error details, returns YYJSON_WRITE_SUCCESS if there is no error.
+yyjson_write_code yyjson_sw_get_err(const yyjson_sw *sw, yyjson_write_err *err);
+
+// Returns the total output length in bytes, including buffered data
+// and excluding the null-terminator.
+uint64_t yyjson_sw_get_len(const yyjson_sw *sw);
+
+// Returns the number of currently open arrays and objects.
+size_t yyjson_sw_get_depth(const yyjson_sw *sw);
+
+// Returns YYJSON_TYPE_ARR or YYJSON_TYPE_OBJ for the innermost open container,
+// or YYJSON_TYPE_NONE outside a container or on error.
+yyjson_type yyjson_sw_get_ctn_type(const yyjson_sw *sw);
+```
+
+The writer keeps the first error until initialized again.<br/>
+Error codes share `yyjson_write_err` (see `Write JSON with options` under `Writing JSON`). `YYJSON_WRITE_ERROR_BUFFER_LIMIT` and `YYJSON_WRITE_ERROR_STREAMING_IO` are specific to the streaming writer; `YYJSON_WRITE_ERROR_DEPTH` is also reported when `max_depth` is exceeded.
+
+
+## Streaming memory
+
+By default, the reader and writer grow their internal buffer as needed (`yyjson_sw_init_buf()` allocates no memory).<br/>
+To use fixed memory, initialize a separate pool allocator with `yyjson_alc_pool_init()` for each reader or writer:
+
+```c
+// Pool size for a streaming reader.
+size_t reader_pool_size = YYJSON_SR_POOL_SIZE(val_len, depth);
+
+// Pool size for a streaming writer with a callback or file.
+size_t writer_pool_size = YYJSON_SW_POOL_SIZE(win_size, depth);
+```
+
+- For a reader, `val_len` is the max length of any read value or inspected key (decoded length for strings/keys, raw length for numbers/`yyjson_sr_read_raw()`); skipped values need no extra buffer space. For in-situ memory input, pass `YYJSON_SR_POOL_SIZE(0, depth)`.
+- For a callback or file writer, `win_size` is the output window size; longer values are written in chunks. With `yyjson_sw_init_dyn()`, the writer uses the pool's largest free block and ignores `init_cap` (prefer `yyjson_sw_init_buf()` for fixed-buffer memory output).
+- Ensure the macro sum fits in `size_t`, and set `max_depth` / `max_val_len` in options to enforce limits.
+
+Sample code (reader with fixed pool):
+
+```c
+enum { max_val_len = 1024, max_depth = 8 };
+char buf[YYJSON_SR_POOL_SIZE(max_val_len, max_depth)];
+
+yyjson_alc alc;
+yyjson_alc_pool_init(&alc, buf, sizeof(buf));
+
+yyjson_sr_opts opts = {0};
+opts.max_val_len = max_val_len;
+opts.max_depth = max_depth;
+
+yyjson_sr sr;
+yyjson_sr_init_cb(&sr, input_read, stdin, &opts, &alc);
+...
+yyjson_sr_free(&sr);
+```
+
+Sample code (writer with fixed pool):
+
+```c
+enum { win_size = 4096, max_depth = 8 };
+char buf[YYJSON_SW_POOL_SIZE(win_size, max_depth)];
+
+yyjson_alc alc;
+yyjson_alc_pool_init(&alc, buf, sizeof(buf));
+
+yyjson_sw_opts opts = {0};
+opts.win_size = win_size;
+opts.max_depth = max_depth;
+
+yyjson_sw sw;
+yyjson_sw_init_cb(&sw, output_write, stdout, &opts, &alc);
+...
+yyjson_sw_free(&sw);
+```
+
+
+## Transform a stream
+
+You can use a reader and a writer together to filter or convert JSON without building a DOM.<br/>
+The following example copies selected scalar members from an object:
+
+```c
+yyjson_sr sr;
+yyjson_sw sw;
+yyjson_sv key;
+yyjson_val val;
+
+yyjson_sr_init_cb(&sr, input_read, stdin, NULL, NULL);
+yyjson_sw_init_cb(&sw, output_write, stdout, NULL, NULL);
+
+if (yyjson_sr_obj_begin(&sr) && yyjson_sw_obj_begin(&sw)) {
+    while (yyjson_sr_obj_next(&sr, &key)) {
+        if (!key_is_wanted(key)) continue; // unread value is skipped
+        if (!yyjson_sw_write_keyn(&sw, key.ptr, key.len)) break;
+        val = yyjson_sr_read_scalar(&sr);
+        if (yyjson_sr_has_err(&sr) || !yyjson_sw_write_scalar(&sw, &val)) break;
+    }
+    if (!yyjson_sw_has_err(&sw) &&
+        yyjson_sr_obj_end(&sr) && yyjson_sr_finish(&sr)) {
+        yyjson_sw_obj_end(&sw);
+        yyjson_sw_finish(&sw);
+    }
+}
+
+if (yyjson_sr_has_err(&sr)) {
+    // handle read error
+}
+if (yyjson_sw_has_err(&sw)) {
+    // handle write error
+}
+yyjson_sr_free(&sr);
+yyjson_sw_free(&sw);
+```
+
+Pass `YYJSON_READ_NUMBER_AS_RAW` if you want to preserve exact number spelling.
+
+
+## Streaming limitations
+
+- Skipped values are not fully validated (including unread content before `yyjson_sr_arr_end()` or `yyjson_sr_obj_end()`, such as a trailing comma in `{"a":1,}`). To validate the entire document, read every key and value without `yyjson_sr_read_raw()`, loop `yyjson_sr_arr_next()` / `yyjson_sr_obj_next()` to the end of each container, and check `yyjson_sr_finish()`, or use `yyjson_read()`.
+- `yyjson_sr_read_raw()` and `yyjson_sw_write_raw()` / `yyjson_sw_write_rawn()` do not validate or escape raw JSON text.
+- The reader is forward-only and cannot seek backward.
+- Do not call back into a reader or writer from its own callback, or use it after `yyjson_sr_free()` / `yyjson_sw_free()` until initialized again.
+
 
 
 ---------------
@@ -1687,7 +2514,7 @@ There are also some helper functions to control the output format of individual 
 
 ## Number conversion function
 
-There are also two utility functions that provide direct access to the library's internal number conversion logic.  
+There are also two utility functions that provide direct access to the library's internal number conversion logic.
 They are intended for standalone use and typically do not allocate memory.
 ```c
 // parse a number from string
@@ -1808,6 +2635,9 @@ yyjson_doc *doc = yyjson_read_opts(dat, len, 0, &alc, NULL);
 yyjson_doc_free(doc); // this is optional, as the memory is on stack
 ```
 
+## Fixed memory for streaming JSON
+The streaming reader and writer also take an `alc`. With a pool allocator, they use a fixed amount of memory and never allocate again, see `Streaming memory`.
+
 ## Use a third-party allocator library
 You can use a third-party high-performance memory allocator for yyjson, such as [jemalloc](https://github.com/jemalloc/jemalloc), [tcmalloc](https://github.com/google/tcmalloc), [mimalloc](https://github.com/microsoft/mimalloc). You can also refer to the following code to implement your own allocator.
 
@@ -1905,7 +2735,7 @@ yyjson_obj_foreach(obj, idx, max, key, val) {
 # Thread Safety
 The library does not use global variables. Therefore, if you can ensure that the input parameters of a function are thread-safe, then the function calls are also thread-safe.<br/>
 
-In general, `yyjson_doc` and `yyjson_val` are immutable and thread-safe, while `yyjson_mut_doc` and `yyjson_mut_val` are mutable and not thread-safe.
+In general, `yyjson_doc` and `yyjson_val` are immutable and thread-safe, while `yyjson_mut_doc`, `yyjson_mut_val`, `yyjson_sr`, and `yyjson_sw` are mutable and not thread-safe.
 
 
 

@@ -34,19 +34,20 @@ If the version is out of date, please [create an issue or pull request](https://
 
 ## Use CMake to build the library
 
-Clone the repository and create build directory:
+Clone the repository and create a build directory:
 ```shell
 git clone https://github.com/ibireme/yyjson.git
+cd yyjson
 cmake -E make_directory build; cd build
 ```
 
-Build static library:
+Build a static library:
 ```shell
 cmake ..
 cmake --build .
 ```
 
-Build shared library:
+Build a shared library:
 ```shell
 cmake .. -DBUILD_SHARED_LIBS=ON
 cmake --build .
@@ -66,6 +67,7 @@ Supported CMake options (default OFF):
 
 - `-DYYJSON_DISABLE_READER=ON` Disable JSON reader if you don't need it.
 - `-DYYJSON_DISABLE_WRITER=ON` Disable JSON writer if you don't need it.
+- `-DYYJSON_DISABLE_STREAMING=ON` Disable streaming reader and writer if you don't need them.
 - `-DYYJSON_DISABLE_INCR_READER=ON` Disable incremental reader if you don't need it.
 - `-DYYJSON_DISABLE_FILE=ON` Disable file/fp read and write APIs.
 - `-DYYJSON_DISABLE_UTILS=ON` Disable JSON Pointer, JSON Patch and JSON Merge Patch.
@@ -74,8 +76,8 @@ Supported CMake options (default OFF):
 - `-DYYJSON_DISABLE_UTF8_VALIDATION=ON` Disable UTF-8 validation at compile-time.
 - `-DYYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS=ON` Disable unaligned memory access support at compile-time.
 - `-DYYJSON_FREESTANDING=ON` Build without libc (see `YYJSON_FREESTANDING` below).
-- `-DYYJSON_READER_DEPTH_LIMIT=<n>` Set a maximum nesting depth for JSON reader (see `YYJSON_READER_DEPTH_LIMIT` below).
-- `-DYYJSON_WRITER_DEPTH_LIMIT=<n>` Set a maximum nesting depth for JSON writer (see `YYJSON_WRITER_DEPTH_LIMIT` below).
+- `-DYYJSON_READER_DEPTH_LIMIT=<n>` Set a maximum nesting depth for DOM and streaming readers (see `YYJSON_READER_DEPTH_LIMIT` below).
+- `-DYYJSON_WRITER_DEPTH_LIMIT=<n>` Set a maximum nesting depth for DOM and streaming writers (see `YYJSON_WRITER_DEPTH_LIMIT` below).
 
 
 ## Use CMake as a dependency
@@ -92,28 +94,24 @@ add_subdirectory(vendor/yyjson)
 target_link_libraries(your_target PRIVATE yyjson)
 ```
 
-If your CMake version is higher than 3.11, you can use the following code to let CMake automatically download it:
+With CMake 3.14 or later, you can use `FetchContent` to download yyjson.
 ```cmake
 include(FetchContent)
 
-# Let CMake download yyjson
+set(YYJSON_INSTALL OFF) # Skip yyjson's install rules
 FetchContent_Declare(
     yyjson
     GIT_REPOSITORY https://github.com/ibireme/yyjson.git
     GIT_TAG master # master, or version number, e.g. 0.6.0
 )
-FetchContent_GetProperties(yyjson)
-if(NOT yyjson_POPULATED)
-  FetchContent_Populate(yyjson)
-  add_subdirectory(${yyjson_SOURCE_DIR} ${yyjson_BINARY_DIR} EXCLUDE_FROM_ALL)
-endif()
+FetchContent_MakeAvailable(yyjson)
 
 # Link yyjson to your target
 target_link_libraries(your_target PRIVATE yyjson)
 ```
 
 
-## Use CMake to generate project
+## Use CMake to generate a project
 If you want to build or debug yyjson with another compiler or IDE, try these commands:
 ```shell
 cmake -E make_directory build; cd build
@@ -145,8 +143,8 @@ cmake .. -G Xcode -DYYJSON_BUILD_TESTS=ON
 ## Use CMake to generate documentation
 
 This project uses [doxygen](https://www.doxygen.nl/) to generate the documentation.
-Make sure `doxygen` is installed on your system before proceeding,
-it's best to use the version specified in `doc/Doxyfile.in`.
+Make sure `doxygen` is installed on your system before proceeding.
+It's best to use the version specified in `doc/doxygen/Doxyfile.in`.
 
 
 To build the documentation:
@@ -172,7 +170,7 @@ cmake --build .
 ctest --output-on-failure
 ```
 
-Build and run tests with [valgrind](https://valgrind.org/) memory checker, (make sure you have `valgrind` installed before proceeding):
+Build and run tests with [valgrind](https://valgrind.org/) memory checker (make sure you have `valgrind` installed before proceeding):
 ```shell
 cmake -E make_directory build; cd build
 cmake .. -DYYJSON_BUILD_TESTS=ON -DYYJSON_ENABLE_VALGRIND=ON
@@ -227,7 +225,10 @@ Build and run fuzz test with [LibFuzzer](https://llvm.org/docs/LibFuzzer.html) (
 cmake -E make_directory build; cd build
 cmake .. -DYYJSON_BUILD_FUZZER=ON -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
 cmake --build .
-./fuzzer -dict=fuzzer.dict ./corpus
+./fuzzer -dict=fuzzer.dict ./corpus_fuzzer
+./stream_fuzzer -dict=fuzzer.dict ./corpus_stream_fuzzer
+./patch_fuzzer -dict=fuzzer.dict ./corpus_patch_fuzzer
+./merge_patch_fuzzer -dict=fuzzer.dict ./corpus_merge_patch_fuzzer
 ```
 
 
@@ -242,34 +243,44 @@ gcc -DYYJSON_DISABLE_WRITER=1 ...
 
 ## YYJSON_DISABLE_READER
 Define as 1 to disable JSON reader at compile-time.<br/>
-This disables functions with `read` in their name.<br/>
+This disables functions with `read` or `sr` in their name.<br/>
 Reduces binary size by about 60%.<br/>
 It is recommended when JSON parsing is not required.<br/>
 
 ## YYJSON_DISABLE_WRITER
 Define as 1 to disable JSON writer at compile-time.<br/>
-This disables functions with `write` in their name.<br/>
+This disables functions with `write` or `sw` in their name.<br/>
 Reduces binary size by about 30%.<br/>
 It is recommended when JSON serialization is not required.<br/>
 
 ## YYJSON_DISABLE_INCR_READER
 Define as 1 to disable JSON incremental reader at compile-time.<br/>
 This disables functions with `incr` in their name.<br/>
+Reduces binary size by about 15%.<br/>
 It is recommended when JSON incremental reader is not required.<br/>
+
+## YYJSON_DISABLE_STREAMING
+Define as 1 to disable streaming reader and writer APIs at compile-time.<br/>
+This disables `yyjson_sr_*`, `yyjson_sw_*`, `yyjson_sv` and the streaming pool-size macros.<br/>
+Reduces binary size by about 25%.<br/>
+It is recommended when streaming APIs are not required.<br/>
 
 ## YYJSON_DISABLE_FILE
 Define as 1 to disable file and `FILE` pointer APIs at compile-time.<br/>
-`stdio.h` is not included by `yyjson.h` when this is set.<br/>
+This removes the dependency on `stdio.h`.<br/>
+Cannot be used with `YYJSON_DISABLE_FAST_FP_CONV`.<br/>
+Has little effect on binary size (about 1%).<br/>
 
 ## YYJSON_DISABLE_UTILS
 Define as 1 to disable JSON Pointer, JSON Patch and JSON Merge Patch support.<br/>
-This disables functions with `ptr` or `patch` in their name.<br/>
+Reduces binary size by about 5%.<br/>
 It is recommended when these functions are not required.<br/>
 
 ## YYJSON_DISABLE_FAST_FP_CONV
 Define as 1 to disable the fast floating-point number conversion in yyjson.<br/>
 Libc's `strtod/snprintf` will be used instead.<br/>
-This reduces binary size by about 30%, but significantly slows down the floating-point read/write speed.<br/>
+Cannot be used with `YYJSON_DISABLE_FILE` or `YYJSON_FREESTANDING`.<br/>
+This reduces binary size by about 25%, but significantly slows down the floating-point read/write speed.<br/>
 It is recommended when processing JSON with few floating-point numbers.<br/>
 
 ## YYJSON_DISABLE_NON_STANDARD
@@ -290,7 +301,7 @@ Define as 1 to disable non-standard JSON features support at compile-time:
 - YYJSON_WRITE_ALLOW_INVALID_UNICODE
 - YYJSON_WRITE_TRAILING_COMMAS
 
-This reduces binary size by about 10%, and slightly improves performance.<br/>
+This reduces binary size by about 10% and improves read performance by about 3% to 10%.<br/>
 It is recommended when not dealing with non-standard JSON.
 
 ## YYJSON_DISABLE_UTF8_VALIDATION
@@ -319,18 +330,18 @@ File and `FILE` pointer APIs are also disabled (same effect as `YYJSON_DISABLE_F
 Intended for freestanding targets such as WebAssembly without a libc sysroot.
 
 ## YYJSON_READER_DEPTH_LIMIT
-Define as a positive integer to set the maximum allowed nesting depth for JSON arrays and objects.
+Define as a positive integer to set the maximum allowed nesting depth for JSON arrays and objects in DOM and streaming readers.
 
-When the parser encounters a container whose depth exceeds this value, it stops and returns the error code `YYJSON_READ_ERROR_DEPTH`.
+Exceeding this limit returns `YYJSON_READ_ERROR_DEPTH`. The streaming reader does not check the depth of values it skips or reads as raw JSON.
 
-The default value is `0`, which means unlimited depth is supported. The parser does not use stack recursion, so nesting depth is only bounded by available memory.
+The default value is `0`, which means no limit. The parser does not use stack recursion, so nesting depth is only bounded by available memory.
 
 ## YYJSON_WRITER_DEPTH_LIMIT
-Define as a positive integer to set the maximum allowed nesting depth for JSON arrays and objects when writing.
+Define as a positive integer to set the maximum allowed nesting depth for JSON arrays and objects in DOM and streaming writers.
 
-When a document exceeds this depth, writing stops and returns `YYJSON_WRITE_ERROR_DEPTH`.
+Exceeding this limit returns `YYJSON_WRITE_ERROR_DEPTH`. The writer does not check the depth of raw JSON.
 
-The default value is `0`, which means unlimited depth is supported. The writer does not use stack recursion, so nesting depth is only bounded by available memory.
+The default value is `0`, which means no limit. Writers do not use stack recursion, so nesting depth is only bounded by available memory.
 
 ## YYJSON_EXPORTS
 Define as 1 to export symbols when building the library as a Windows DLL.

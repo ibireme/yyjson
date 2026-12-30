@@ -28,7 +28,7 @@ struct yyjson_val {
         void       *ptr;
         size_t      ofs;
     } uni;
-}
+};
 ```
 ![yyjson_val](images/struct_ival.svg)
 
@@ -53,7 +53,7 @@ For example:
 
 ---------------
 ## Mutable Value
-Each mutable JSON value is stored in an `yyjson_mut_val` struct:
+Each mutable JSON value is stored in a `yyjson_mut_val` struct:
 ```c
 struct yyjson_mut_val {
     uint64_t tag;
@@ -66,7 +66,7 @@ struct yyjson_mut_val {
         size_t      ofs;
     } uni;
     yyjson_mut_val *next;
-}
+};
 ```
 ![yyjson_mut_val](images/struct_mval.svg)
 

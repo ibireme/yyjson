@@ -552,9 +552,68 @@ static void make_esc_single_char_table(void) {
     printf("\n");
 }
 
+/*----------------------------------------------------------------------------*/
+
+/* yyjson_impl_sr_char_table */
+#define SR_TYPE_NULL  2
+#define SR_TYPE_BOOL  3
+#define SR_TYPE_NUM   4
+#define SR_TYPE_STR   5
+#define SR_TYPE_ARR   6
+#define SR_TYPE_OBJ   7
+#define SR_CHAR_SPACE (1 << 3)
+#define SR_CHAR_DELIM (1 << 4)
+#define SR_CHAR_STR   (1 << 5)
+#define SR_CHAR_ASCII (1 << 6)
+
+static void make_sr_char_table(void) {
+    u8 table[256];
+    int table_len = 128;
+    int line_len = 8;
+
+    memset(table, 0, sizeof(table));
+    for (int i = 0x00; i <= 0x1F; i++) table[i] |= SR_CHAR_STR;
+    for (int i = 0x20; i <= 0x7F; i++) table[i] |= SR_CHAR_ASCII;
+    table['"']  = (u8)((table['"'] & ~SR_CHAR_ASCII) | SR_CHAR_STR);
+    table['\\'] = (u8)((table['\\'] & ~SR_CHAR_ASCII) | SR_CHAR_STR);
+
+    table[' ']  |= SR_CHAR_SPACE | SR_CHAR_DELIM;
+    table['\t'] |= SR_CHAR_SPACE | SR_CHAR_DELIM;
+    table['\n'] |= SR_CHAR_SPACE | SR_CHAR_DELIM;
+    table['\r'] |= SR_CHAR_SPACE | SR_CHAR_DELIM;
+    table['\0'] |= SR_CHAR_DELIM;
+    table[',']  |= SR_CHAR_DELIM;
+    table[']']  |= SR_CHAR_DELIM;
+    table['}']  |= SR_CHAR_DELIM;
+
+    table['n']  |= SR_TYPE_NULL;
+    table['t']  |= SR_TYPE_BOOL;
+    table['f']  |= SR_TYPE_BOOL;
+    table['-']  |= SR_TYPE_NUM;
+    for (int i = '0'; i <= '9'; i++) table[i] |= SR_TYPE_NUM;
+    table['"']  |= SR_TYPE_STR;
+    table['[']  |= SR_TYPE_ARR;
+    table['{']  |= SR_TYPE_OBJ;
+
+    printf("static const uint8_t yyjson_impl_sr_char_table[256] = {\n");
+    for (int i = 0; i < table_len; i++) {
+        bool is_head = ((i % line_len) == 0);
+        bool is_tail = ((i % line_len) == line_len - 1);
+        bool is_last = i + 1 == table_len;
+
+        if (is_head) printf("    ");
+        printf("0x%.2X", table[i]);
+        if (i + 1 < table_len) printf(",");
+        if (!is_tail && !is_last) printf(" "); else printf("\n");
+    }
+    printf("};\n");
+    printf("\n");
+}
+
 int main(void) {
     make_dec_trailing_zero_table();
     make_char_table();
+    make_sr_char_table();
     make_hex_conv_table();
     make_u64_pow10_table();
     make_enc_table();

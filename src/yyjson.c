@@ -65,25 +65,58 @@ uint32_t yyjson_version(void) {
  * MARK: - Flags (Private)
  *============================================================================*/
 
+/* arch checks */
+#if defined(__x86_64__) || defined(__x86_64) || defined(__amd64__) || \
+    defined(__amd64) || defined(_M_AMD64) || defined(_M_X64)
+#   define YYJSON_ARCH_X64 1
+#else
+#   define YYJSON_ARCH_X64 0
+#endif
+
+#if defined(i386) || defined(__i386) || defined(__i386__) || \
+    defined(_X86_) || defined(__X86__) || defined(_M_IX86) || \
+    defined(__I86__) || defined(__IA32__) || defined(__THW_INTEL) || \
+    defined(__THW_INTEL__)
+#   define YYJSON_ARCH_X86 1
+#else
+#   define YYJSON_ARCH_X86 0
+#endif
+
+#if defined(__aarch64__) || defined(__arm64__) || defined(_M_ARM64)
+#   define YYJSON_ARCH_ARM64 1
+#else
+#   define YYJSON_ARCH_ARM64 0
+#endif
+
+/* Whether the compiler auto-vectorizes simple loops well on this target.
+   When 0, optimize for scalar execution instead. */
+#if (YYJSON_ARCH_X64 || YYJSON_ARCH_ARM64) && \
+    ((YYJSON_IS_REAL_GCC && yyjson_gcc_available(11, 0, 0)) || \
+     (YYJSON_IS_CLANG && __clang_major__ >= 15))
+#   define YYJSON_HAS_AUTOVEC 1
+#else
+#   define YYJSON_HAS_AUTOVEC 0
+#endif
+
 /* msvc intrinsic */
 #if YYJSON_MSC_VER >= 1400
 #   include <intrin.h>
-#   if defined(_M_AMD64) || defined(_M_ARM64)
+#   if YYJSON_ARCH_X64 || YYJSON_ARCH_ARM64
 #       define MSC_HAS_BIT_SCAN_64 1
 #       pragma intrinsic(_BitScanForward64)
 #       pragma intrinsic(_BitScanReverse64)
 #   else
 #       define MSC_HAS_BIT_SCAN_64 0
 #   endif
-#   if defined(_M_AMD64) || defined(_M_ARM64) || \
-        defined(_M_IX86) || defined(_M_ARM)
+#   if YYJSON_ARCH_X64 || YYJSON_ARCH_ARM64 || YYJSON_ARCH_X86 || \
+        defined(_M_ARM)
 #       define MSC_HAS_BIT_SCAN 1
 #       pragma intrinsic(_BitScanForward)
 #       pragma intrinsic(_BitScanReverse)
 #   else
 #       define MSC_HAS_BIT_SCAN 0
 #   endif
-#   if defined(_M_AMD64)
+#   if YYJSON_ARCH_X64
 #       define MSC_HAS_UMUL128 1
 #       pragma intrinsic(_umul128)
 #   else
@@ -138,8 +171,8 @@ uint32_t yyjson_version(void) {
 #   endif
 #endif
 
-#if YYJSON_DISABLE_FAST_FP_CONV && YYJSON_FREESTANDING
-#   error DISABLE_FAST_FP_CONV and FREESTANDING cannot be used together
+#if YYJSON_DISABLE_FAST_FP_CONV && (YYJSON_FREESTANDING || YYJSON_DISABLE_FILE)
+#   error DISABLE_FAST_FP_CONV requires stdio.h
 #endif
 
 /* Inf and NaN */
@@ -185,17 +218,20 @@ uint32_t yyjson_version(void) {
          return r == 4.3683e25;
      }
 
+ FLT_EVAL_METHOD values 0/1/16/32/64 (C99/C23) all evaluate `double` in 64-bit
+ precision without extra rounding; values like 2 use `long double`.
+
  See also: utils.h in https://github.com/google/double-conversion/
  */
 #if !defined(FLT_EVAL_METHOD) && defined(__FLT_EVAL_METHOD__)
 #    define FLT_EVAL_METHOD __FLT_EVAL_METHOD__
 #endif
 
-#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD != 0 && FLT_EVAL_METHOD != 1
+#if defined(FLT_EVAL_METHOD) && \
+    FLT_EVAL_METHOD != 0 && FLT_EVAL_METHOD != 1 && \
+    FLT_EVAL_METHOD != 16 && FLT_EVAL_METHOD != 32 && FLT_EVAL_METHOD != 64
 #    define YYJSON_DOUBLE_MATH_CORRECT 0
-#elif defined(i386) || defined(__i386) || defined(__i386__) || \
-    defined(_X86_) || defined(__X86__) || defined(_M_IX86) || \
-    defined(__I86__) || defined(__IA32__) || defined(__THW_INTEL)
+#elif YYJSON_ARCH_X86
 #   if (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP == 2) || \
         (defined(__SSE2_MATH__) && __SSE2_MATH__)
 #       define YYJSON_DOUBLE_MATH_CORRECT 1
@@ -248,12 +284,7 @@ uint32_t yyjson_version(void) {
 #       define YYJSON_ENDIAN YYJSON_LITTLE_ENDIAN
 #   endif
 #elif (defined(__LITTLE_ENDIAN__) && __LITTLE_ENDIAN__ == 1) || \
-    defined(__i386) || defined(__i386__) || \
-    defined(_X86_) || defined(__X86__) || \
-    defined(_M_IX86) || defined(__THW_INTEL__) || \
-    defined(__x86_64) || defined(__x86_64__) || \
-    defined(__amd64) || defined(__amd64__) || \
-    defined(_M_AMD64) || defined(_M_X64) || \
+    YYJSON_ARCH_X86 || YYJSON_ARCH_X64 || \
     defined(_M_ARM) || defined(_M_ARM64) || \
     defined(__ARMEL__) || defined(__THUMBEL__) || defined(__AARCH64EL__) || \
     defined(_MIPSEL) || defined(__MIPSEL) || defined(__MIPSEL__) || \
@@ -267,44 +298,6 @@ uint32_t yyjson_version(void) {
 #   define YYJSON_ENDIAN YYJSON_BIG_ENDIAN
 #else
 #   define YYJSON_ENDIAN 0 /* unknown endian, detect at run-time */
-#endif
-
-/*
- This macro controls how yyjson handles unaligned memory accesses.
-
- By default, yyjson uses `memcpy()` for memory copying. This allows the compiler
- to optimize the code and emit unaligned memory access instructions when
- supported by the target architecture.
-
- However, on some older compilers or architectures where `memcpy()` is not
- well-optimized and may result in unnecessary function calls, defining this
- macro as 1 may help. In such cases, yyjson switches to manual byte-by-byte
- access, which can potentially improve performance.
-
- An example of the generated assembly code for ARM can be found here:
- https://godbolt.org/z/334jjhxPT
-
- This flag is already enabled for common architectures in the following code,
- so manual configuration is usually unnecessary. If unsure, you can check the
- generated assembly or run benchmarks to make an informed decision.
- */
-#ifndef YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS
-#   if defined(__ia64) || defined(_IA64) || defined(__IA64__) ||  \
-        defined(__ia64__) || defined(_M_IA64) || defined(__itanium__)
-#       define YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS 1 /* Itanium */
-#   elif (defined(__arm__) || defined(__arm64__) || defined(__aarch64__)) && \
-        (defined(__GNUC__) || defined(__clang__)) && \
-        (!defined(__ARM_FEATURE_UNALIGNED) || !__ARM_FEATURE_UNALIGNED)
-#       define YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS 1 /* ARM */
-#   elif defined(__sparc) || defined(__sparc__)
-#       define YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS 1 /* SPARC */
-#   elif defined(__mips) || defined(__mips__) || defined(__MIPS__)
-#       define YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS 1 /* MIPS */
-#   elif defined(__m68k__) || defined(M68000)
-#       define YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS 1 /* M68K */
-#   else
-#       define YYJSON_DISABLE_UNALIGNED_MEMORY_ACCESS 0
-#   endif
 #endif
 
 /*
@@ -345,31 +338,22 @@ uint32_t yyjson_version(void) {
 /* The minimum size of the dynamic allocator's chunk. */
 #define YYJSON_ALC_DYN_MIN_SIZE             0x1000
 
-/* Default value for compile-time options. */
 
-#ifndef YYJSON_READER_DEPTH_LIMIT
-#define YYJSON_READER_DEPTH_LIMIT 0
-#endif
-
-#ifndef YYJSON_WRITER_DEPTH_LIMIT
-#define YYJSON_WRITER_DEPTH_LIMIT 0
-#endif
 
 /*==============================================================================
  * MARK: - Macros (Private)
  *============================================================================*/
 
-/* Macros used for loop unrolling and other purposes. */
-#define repeat2(x)  { x x }
-#define repeat4(x)  { x x x x }
-#define repeat8(x)  { x x x x x x x x }
-#define repeat16(x) { x x x x x x x x x x x x x x x x }
+/* Macros used for loop unrolling (aliases for shared header macros). */
+#define repeat2(x)          yyjson_impl_repeat2(x)
+#define repeat4(x)          yyjson_impl_repeat4(x)
+#define repeat8(x)          yyjson_impl_repeat8(x)
+#define repeat16(x)         yyjson_impl_repeat16(x)
 
-#define repeat2_incr(x)   { x(0)  x(1) }
-#define repeat4_incr(x)   { x(0)  x(1)  x(2)  x(3) }
-#define repeat8_incr(x)   { x(0)  x(1)  x(2)  x(3)  x(4)  x(5)  x(6)  x(7)  }
-#define repeat16_incr(x)  { x(0)  x(1)  x(2)  x(3)  x(4)  x(5)  x(6)  x(7)  \
-                            x(8)  x(9)  x(10) x(11) x(12) x(13) x(14) x(15) }
+#define repeat2_incr(x)     yyjson_impl_repeat2_incr(x)
+#define repeat4_incr(x)     yyjson_impl_repeat4_incr(x)
+#define repeat8_incr(x)     yyjson_impl_repeat8_incr(x)
+#define repeat16_incr(x)    yyjson_impl_repeat16_incr(x)
 #define repeat_in_1_18(x) { x(1)  x(2)  x(3)  x(4)  x(5)  x(6)  x(7)  x(8)  \
                             x(9)  x(10) x(11) x(12) x(13) x(14) x(15) x(16) \
                             x(17) x(18) }
@@ -382,15 +366,13 @@ uint32_t yyjson_version(void) {
 
 /* Macros used to provide inline information for compiler. */
 #undef  static_inline
-#define static_inline   static yyjson_inline
+#if defined(__wasm__) && !defined(__OPTIMIZE__) /* wasm local variable limit */
+#   define static_inline static
+#else
+#   define static_inline static yyjson_inline
+#endif
 #undef  static_noinline
 #define static_noinline static yyjson_noinline
-
-/* Macros for min and max. */
-#undef  yyjson_min
-#define yyjson_min(x, y) ((x) < (y) ? (x) : (y))
-#undef  yyjson_max
-#define yyjson_max(x, y) ((x) > (y) ? (x) : (y))
 
 /* Used to write u64 literal for C89 which doesn't support "ULL" suffix. */
 #undef  U64
@@ -400,6 +382,14 @@ uint32_t yyjson_version(void) {
 
 /* Used to cast away (remove) const qualifier. */
 #define constcast yyjson_constcast
+
+/* Word-sized SWAR aliases. */
+#define WORD_01             YYJSON_WORD_01
+#define WORD_80             YYJSON_WORD_80
+#define WORD_REP(b)         YYJSON_WORD_REP(b)
+#define word_load           yyjson_impl_word_load
+#define word_store          yyjson_impl_word_store
+#define word_has_str_esc    yyjson_impl_word_has_str_esc
 
 /*
  Compiler barriers for single variables.
@@ -429,11 +419,23 @@ uint32_t yyjson_version(void) {
  *============================================================================*/
 
 /* Common error messages. */
+#define MSG_NULL(_name)     "parameter '" _name "' is NULL"
+#define MSG_ZERO(_name)     "parameter '" _name "' is 0"
+#define MSG_EMPTY(_name)    "parameter '" _name "' is empty"
+#define MSG_INVALID(_name)  "parameter '" _name "' is invalid"
+#define MSG_LARGE(_name)    "parameter '" _name "' is too large"
+#define MSG_EXPECT(_x)      "unexpected character, expected " _x
+#define MSG_DAT_EMPTY   "input data is empty"
+#define MSG_READ        "failed to read data"
+#define MSG_WRITE       "failed to write data"
 #define MSG_FOPEN       "failed to open file"
 #define MSG_FREAD       "failed to read file"
 #define MSG_FWRITE      "failed to write file"
 #define MSG_FCLOSE      "failed to close file"
-#define MSG_MALLOC      "failed to allocate memory"
+#define MSG_ALLOC       "failed to allocate memory"
+#define MSG_DEPTH       "depth limit exceeded"
+#define MSG_BUF_LIMIT   "buffer limit exceeded"
+#define MSG_VAL_LEN     "value length limit exceeded"
 #define MSG_CHAR_T      "invalid literal, expected 'true'"
 #define MSG_CHAR_F      "invalid literal, expected 'false'"
 #define MSG_CHAR_N      "invalid literal, expected 'null'"
@@ -446,13 +448,22 @@ uint32_t yyjson_version(void) {
 #define MSG_NOT_END     "unexpected end of data"
 #define MSG_COMMENT     "unclosed multiline comment"
 #define MSG_COMMA       "trailing comma is not allowed"
-#define MSG_NAN_INF     "nan or inf number is not allowed"
-#define MSG_ERR_TYPE    "invalid JSON value type"
+#define MSG_STR_UTF8    "invalid UTF-8 encoding in string"
+#define MSG_STR_ESC     "invalid escape sequence in string"
+#define MSG_STR_CTRL    "unexpected control character in string"
+#define MSG_STR_END     "unclosed string"
+#define MSG_NAN_INF     "NaN or Infinity is not allowed"
+#define MSG_VAL_TYPE    "invalid JSON value type"
+#define MSG_NUM         "invalid number"
+#define MSG_NOT_ARR     "not inside an array"
+#define MSG_NOT_OBJ     "not inside an object"
+#define MSG_ARR_OPEN    "unclosed array"
+#define MSG_OBJ_OPEN    "unclosed object"
+#define MSG_CTN_OPEN    "unclosed container"
+#define MSG_SW_STATE    "invalid writer state"
 #define MSG_ERR_BOM     "UTF-8 byte order mark (BOM) is not supported"
-#define MSG_ERR_UTF8    "invalid utf-8 encoding in string"
 #define MSG_ERR_UTF16   "UTF-16 encoding is not supported"
 #define MSG_ERR_UTF32   "UTF-32 encoding is not supported"
-#define MSG_DEPTH       "depth limit exceeded"
 
 /* U64 constant values */
 #undef  U64_MAX
@@ -748,6 +759,106 @@ static_inline u32 byte_load_4(const void *src) {
     uni.v.c[3] = ((const char *)src)[3];
 #endif
     return uni.u;
+}
+
+/** Loads 4 bytes from `src` as a u32 (little-endian). */
+static_inline u32 byte_load_4_le(const u8 *src) {
+#if YYJSON_ENDIAN == YYJSON_LITTLE_ENDIAN
+    return byte_load_4(src);
+#else
+    return (u32)src[0] | ((u32)src[1] << 8) |
+           ((u32)src[2] << 16) | ((u32)src[3] << 24);
+#endif
+}
+
+/** Loads a word from `src` as a usize (little-endian). */
+static_inline usize word_load_le(const u8 *src) {
+#if YYJSON_ENDIAN == YYJSON_LITTLE_ENDIAN
+    return yyjson_impl_word_load(src);
+#else
+    usize w = byte_load_4_le(src);
+    if (sizeof(usize) == 8) w |= (usize)((u64)byte_load_4_le(src + 4) << 32);
+    return w;
+#endif
+}
+
+/** Copy `len` bytes without libc call overhead for short/medium strings. */
+static_inline void byte_copy_fast(void *dst, const void *src, usize len) {
+    u8 *d = (u8 *)dst;
+    const u8 *s = (const u8 *)src;
+    if (unlikely(len > 64)) {
+        memcpy(d, s, len);
+        return;
+    }
+    if (len >= 16) {
+        if (len > 32) {
+            byte_copy_16(d, s);
+            byte_copy_16(d + 16, s + 16);
+            byte_copy_16(d + len - 32, s + len - 32);
+            byte_copy_16(d + len - 16, s + len - 16);
+        } else {
+            byte_copy_16(d, s);
+            byte_copy_16(d + len - 16, s + len - 16);
+        }
+    } else if (len >= 8) {
+        byte_copy_8(d, s);
+        byte_copy_8(d + len - 8, s + len - 8);
+    } else if (len >= 4) {
+        byte_copy_4(d, s);
+        byte_copy_4(d + len - 4, s + len - 4);
+    } else if (len) {
+        d[0] = s[0];
+        d[len >> 1] = s[len >> 1];
+        d[len - 1] = s[len - 1];
+    }
+}
+
+/** Returns whether 4 words at `src` are all plain ASCII (no escaping). */
+static_inline bool word_is_plain4(const u8 *src) {
+#if !YYJSON_HAS_AUTOVEC
+    /* fall back to word operations when byte loops may stay scalar */
+    usize m = word_has_str_esc(word_load(src + sizeof(usize) * 0)) |
+              word_has_str_esc(word_load(src + sizeof(usize) * 1)) |
+              word_has_str_esc(word_load(src + sizeof(usize) * 2)) |
+              word_has_str_esc(word_load(src + sizeof(usize) * 3));
+    return !m;
+#else
+    /* c ^ 2 maps '"' to 0x20, so signed < 0x21 catches CTRL, '"', non-ASCII */
+    const usize step = sizeof(usize) * 4;
+    usize i;
+#   if YYJSON_ARCH_ARM64
+    /* map '\\' to 0 so one signed minimum covers all cases */
+    i8 lo = 0x7F;
+    for (i = 0; i < step; i++) {
+        u8 c = src[i];
+        i8 s = (i8)(c == '\\' ? 0 : c ^ 0x02);
+        if (s < lo) lo = s;
+    }
+    return lo >= 0x21;
+#   else
+    /* x64 reduces comparison masks directly */
+    u8 bad = 0;
+    for (i = 0; i < step; i++) {
+        u8 c = src[i];
+#       if YYJSON_IS_CLANG
+        /* clang vectorizes boolean results at -O2; GCC prefers full masks */
+        bad |= (u8)(((i8)(c ^ 0x02) < 0x21) | (c == '\\'));
+#       else
+        bad |= (u8)((i8)(c ^ 0x02) < 0x21 ? 0xFF : 0) |
+               (u8)(c == '\\' ? 0xFF : 0);
+#       endif
+    }
+    return !bad;
+#   endif
+#endif
+}
+
+/** Copy 4 plain ASCII words from `src` to `dst`,
+    returns false if any byte needs escaping or UTF-8 validation. */
+static_inline bool word_copy_plain4(u8 *dst, const u8 *src) {
+    if (unlikely(!word_is_plain4(src))) return false;
+    memcpy(dst, src, sizeof(usize) * 4);
+    return true;
 }
 
 
@@ -1190,6 +1301,26 @@ utf8_seq_def(b4_req2, 03, 30, 00, 00)
     ((tmp = (uni & utf8_seq(b4_requ)))) && \
     ((tmp & utf8_seq(b4_req1)) == 0 || (tmp & utf8_seq(b4_req2)) == 0) )
 
+/** Skip valid multi-byte UTF-8 sequences, stop at an ASCII or bad byte. */
+static_inline const u8 *skip_utf8_seq(const u8 *cur) {
+    u32 uni = byte_load_4(cur);
+    u32 tmp;
+    while (is_utf8_seq3(uni)) {
+        cur += 3;
+        uni = byte_load_4(cur);
+    }
+    if (is_utf8_seq1(uni)) return cur;
+    while (is_utf8_seq2(uni)) {
+        cur += 2;
+        uni = byte_load_4(cur);
+    }
+    while (is_utf8_seq4(uni)) {
+        cur += 4;
+        uni = byte_load_4(cur);
+    }
+    return cur;
+}
+
 
 
 /*==============================================================================
@@ -1198,6 +1329,7 @@ utf8_seq_def(b4_req2, 03, 30, 00, 00)
  *============================================================================*/
 
 #if !YYJSON_DISABLE_FAST_FP_CONV
+#if !YYJSON_DISABLE_READER
 
 /** Maximum pow10 exponent that can be represented exactly as a float64. */
 #define F64_POW10_MAX_EXACT_EXP 22
@@ -1226,6 +1358,8 @@ static const u64 u64_pow10_table[U64_POW10_MAX_EXACT_EXP + 1] = {
     U64(0x002386F2, 0x6FC10000), U64(0x01634578, 0x5D8A0000),
     U64(0x0DE0B6B3, 0xA7640000), U64(0x8AC72304, 0x89E80000)
 };
+
+#endif /* YYJSON_DISABLE_READER */
 
 /** Minimum decimal exponent in pow10_sig_table. */
 #define POW10_SIG_TABLE_MIN_EXP -343
@@ -1983,6 +2117,16 @@ static_inline bool f64_is_inf(f64 val) {
 #endif
 }
 
+/** Returns whether the double value is NaN. */
+static_inline bool f64_is_nan(f64 val) {
+#if YYJSON_HAS_IEEE_754
+    u64 bits = f64_to_bits(val);
+    return (bits & F64_EXP_MASK) == F64_BITS_INF && (bits & F64_SIG_MASK);
+#else
+    return val != val;
+#endif
+}
+
 /** Get 'nan' bits with sign. */
 static_inline u64 f64_bits_nan(bool sign) {
 #if YYJSON_HAS_IEEE_754
@@ -2011,7 +2155,7 @@ static_inline u32 u64_lz_bits(u64 v) {
     _BitScanReverse64(&r, v);
     return (u32)63 - (u32)r;
 #elif MSC_HAS_BIT_SCAN
-    unsigned long hi, lo;
+    unsigned long hi = 0, lo = 0;
     bool hi_set = _BitScanReverse(&hi, (u32)(v >> 32)) != 0;
     _BitScanReverse(&lo, (u32)v);
     hi |= 32;
@@ -2044,11 +2188,11 @@ static_inline u32 u64_tz_bits(u64 v) {
     _BitScanForward64(&r, v);
     return (u32)r;
 #elif MSC_HAS_BIT_SCAN
-    unsigned long lo, hi;
+    unsigned long lo = 0, hi = 0;
     bool lo_set = _BitScanForward(&lo, (u32)(v)) != 0;
     _BitScanForward(&hi, (u32)(v >> 32));
     hi += 32;
-    return lo_set ? lo : hi;
+    return (u32)(lo_set ? lo : hi);
 #else
     /* branchless, use De Bruijn sequence */
     /* see: https://www.chessprogramming.org/BitScan */
@@ -2107,7 +2251,8 @@ static_inline void u128_mul_add(u64 a, u64 b, u64 c, u64 *hi, u64 *lo) {
 #if YYJSON_MSC_VER >= 1400
 #define snprintf_num(buf, len, fmt, dig, val) \
     sprintf_s((char *)buf, len, fmt, dig, val)
-#elif defined(snprintf) || (YYJSON_STDC_VER >= 199901L)
+#elif defined(snprintf) || \
+    (YYJSON_STDC_VER >= 199901L) || (YYJSON_CPP_VER >= 201103L)
 #define snprintf_num(buf, len, fmt, dig, val) \
     snprintf((char *)buf, len, fmt, dig, val)
 #else
@@ -2422,6 +2567,22 @@ static void *pool_realloc(void *ctx_ptr, void *ptr,
     }
 }
 
+/** Max payload from one pool chunk, or 0 if not a pool or empty. */
+static_inline usize pool_max_size(const yyjson_alc *alc) {
+    pool_ctx *ctx = alc ? (pool_ctx *)alc->ctx : NULL;
+    pool_chunk *cur;
+    usize size = 0;
+    if (!ctx || alc->malloc != pool_malloc) return 0;
+    cur = ctx->free_list;
+    while (cur) {
+        if (cur->size > size) size = cur->size;
+        cur = cur->next;
+    }
+    if (size <= sizeof(pool_chunk)) return 0;
+    /* inverse of pool_size_align: request must not round up past the chunk */
+    return size_align_down(size - sizeof(pool_chunk), sizeof(pool_chunk));
+}
+
 bool yyjson_alc_pool_init(yyjson_alc *alc, void *buf, usize size) {
     pool_chunk *chunk;
     pool_ctx *ctx;
@@ -2536,8 +2697,7 @@ static void *dyn_malloc(void *ctx_ptr, usize size) {
     }
 }
 
-static void *dyn_realloc(void *ctx_ptr, void *ptr,
-                          usize old_size, usize size) {
+static void *dyn_realloc(void *ctx_ptr, void *ptr, usize old_size, usize size) {
     /* assert(size != 0) */
     const yyjson_alc def = YYJSON_DEFAULT_ALC;
     dyn_ctx *ctx = (dyn_ctx *)ctx_ptr;
@@ -2972,7 +3132,7 @@ yyjson_doc *yyjson_mut_val_imut_copy(const yyjson_mut_val *mval,
 
     /* traverse the input value to get pool size */
     if (!yyjson_mut_stat(mval, &val_num, &str_sum)) return NULL;
-    if (unlikely(str_sum == USIZE_MAX)) return NULL; /* dat_read = str_sum + 1 */
+    if (unlikely(str_sum == USIZE_MAX)) return NULL; /* str_sum + 1 */
 
     /* create doc and val pool */
     hdr_size = size_align_up(sizeof(yyjson_doc), sizeof(yyjson_val));
@@ -3043,7 +3203,8 @@ static_inline bool unsafe_yyjson_num_equals_numeric(const void *lhs,
         rt = lt;
     }
 #if YYJSON_HAS_IEEE_754
-    /* Reject non-finite values even when fast-math assumes they cannot occur. */
+    /* Reject non-finite values even when fast-math assumes they cannot
+       occur. */
     if ((luni->u64 & F64_EXP_MASK) == F64_EXP_MASK) return false;
     /* Compare zero by bits so subnormals cannot be flushed to zero. */
     if (runi->u64 == 0) return (luni->u64 << 1) == 0;
@@ -3066,8 +3227,7 @@ static_inline bool unsafe_yyjson_num_equals_numeric(const void *lhs,
 static_inline bool unsafe_yyjson_str_equals(const void *lhs, const void *rhs) {
     usize len = unsafe_yyjson_get_len(lhs);
     if (len != unsafe_yyjson_get_len(rhs)) return false;
-    return !memcmp(unsafe_yyjson_get_str(lhs),
-                   unsafe_yyjson_get_str(rhs), len);
+    return !memcmp(unsafe_yyjson_get_str(lhs), unsafe_yyjson_get_str(rhs), len);
 }
 
 bool unsafe_yyjson_equals(const yyjson_val *lhs, const yyjson_val *rhs) {
@@ -3159,7 +3319,8 @@ static bool yyjson_mut_equals_impl(const yyjson_mut_val *lhs,
                 lhs = (yyjson_mut_val *)lhs->uni.ptr;
                 rhs = (yyjson_mut_val *)rhs->uni.ptr;
                 while (len-- > 0) {
-                    if (!yyjson_mut_equals_impl(lhs, rhs, numeric)) return false;
+                    if (!yyjson_mut_equals_impl(lhs, rhs, numeric))
+                        return false;
                     lhs = lhs->next;
                     rhs = rhs->next;
                 }
@@ -3234,6 +3395,9 @@ bool yyjson_locate_pos(const char *str, size_t len, size_t pos,
 
 
 #if !YYJSON_DISABLE_READER /* reader begin */
+
+/* Keep the 4-byte DOM padding for ABI compatibility. */
+#define YYJSON_DOM_PADDING_SIZE 4
 
 /* Check read flag, avoids `always false` warning when disabled. */
 #define has_flg(_flg) unlikely(has_rflag(flg, YYJSON_READ_##_flg, 0))
@@ -3409,7 +3573,7 @@ static_noinline bool read_num_raw(u8 **ptr, u8 **pre, yyjson_read_flag flg,
         if (!char_is_fp(*cur)) {
             if (has_allow(EXT_NUMBER) && char_to_lower(*cur) == 'x') { /* hex */
                 if (!char_is_hex(*++cur)) return_err(cur, "invalid hex number");
-                while(char_is_hex(*cur)) cur++;
+                while (char_is_hex(*cur)) cur++;
             }
             return_raw();
         }
@@ -3462,7 +3626,7 @@ static_noinline bool read_num_hex(u8 **ptr, u8 **pre, yyjson_read_flag flg,
     while (*cur == '0' && char_is_hex(cur[1])) cur++;
 
     /* read hex */
-    for(; i < 16; i++) {
+    for (; i < 16; i++) {
         u8 c = hex_conv_table[cur[i]];
         if (c == 0xF0) break;
         sig <<= 4;
@@ -3518,7 +3682,7 @@ static_noinline bool skip_trivia(u8 **ptr, u8 *eof, yyjson_read_flag flg) {
         u8 *loop_begin = cur;
 
         /* skip standard whitespace */
-        while(char_is_space(*cur)) cur++;
+        while (char_is_space(*cur)) cur++;
 
         /* skip extended whitespace */
         if (has_allow(EXT_WHITESPACE)) {
@@ -3563,7 +3727,7 @@ static_noinline bool skip_trivia(u8 **ptr, u8 *eof, yyjson_read_flag flg) {
  Check truncated UTF-8 character.
  Return true if `cur` starts a valid UTF-8 sequence that is truncated.
  */
-static bool is_truncated_utf8(u8 *cur, u8 *eof) {
+static bool is_truncated_utf8(const u8 *cur, const u8 *eof) {
     u8 c0, c1, c2;
     usize len = (usize)(eof - cur);
     if (cur >= eof || len >= 4) return false;
@@ -3600,7 +3764,7 @@ static bool is_truncated_utf8(u8 *cur, u8 *eof) {
 
 /**
  Check truncated string.
- Returns true if `cur` match `str` but is truncated.
+ Returns true if `cur` matches `str` but is truncated.
  The `str` should be lowercase ASCII letters.
  */
 static bool is_truncated_str(u8 *cur, u8 *eof, const char *str,
@@ -3706,8 +3870,7 @@ static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
             return true;
         }
     }
-    if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER &&
-        has_allow(BOM)) {
+    if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER && has_allow(BOM)) {
         /* truncated UTF-8 BOM */
         usize len = (usize)(eof - cur);
         if (cur == hdr && len < 3 && !memcmp(hdr, "\xEF\xBB\xBF", len)) {
@@ -3965,6 +4128,30 @@ static_inline u64 diy_fp_to_ieee_raw(diy_fp fp) {
 /*==============================================================================
  * MARK: - Number Reader (Private)
  *============================================================================*/
+
+/**
+ Convert a nonzero decimal `sig * 10^exp` to a normal IEEE-754 double.
+ The caller must ensure `sig != 0` and the result is a finite normal double.
+ Both `mul` and `lo` are truncated, so `hi` is within 2 of the exact value;
+ low 10 bits of 0x1FF or 0x200 may cross halfway and fall back to slow path.
+ */
+static_inline bool f64_from_dec(u64 sig, i32 exp, u64 *raw) {
+    u64 mul, ext, hi, lo;
+    u32 lz = u64_lz_bits(sig), top;
+    i32 exp2;
+
+    pow10_table_get_sig(exp, &mul, &ext);
+    pow10_table_get_exp(exp, &exp2);
+    u128_mul(sig << lz, mul, &hi, &lo);
+
+    top = (u32)(hi >> 63);
+    hi >>= top;
+    if (unlikely(((hi + 1) & 0x3FE) == 0x200)) return false;
+    /* implicit 1 in hi adds 1 to exp2 (and 2 on rounding carry) */
+    exp2 += (i32)top - (i32)lz + 2 * F64_BITS + F64_EXP_BIAS - 3;
+    *raw = ((u64)exp2 << F64_SIG_BITS) + ((hi + 0x200) >> 10);
+    return true;
+}
 
 /**
  Read a JSON number.
@@ -4320,142 +4507,12 @@ digi_finish:
 #endif
     if (unlikely(sig == 0)) return_f64_bin(0);
 
-    /*
-     Fast path 2:
-
-     To keep it simple, we only accept normal number here,
-     let the slow path handle subnormal and infinite numbers.
-     */
+    /* Fast path 2: normal numbers with no discarded digits. */
     if (likely(!sig_cut &&
                exp > -F64_MAX_DEC_EXP + 1 &&
                exp < +F64_MAX_DEC_EXP - 20)) {
-        /*
-         The result value is exactly equal to (sig * 10^exp),
-         the exponent part (10^exp) can be converted to (sig2 * 2^exp2).
-
-         The sig2 can be an infinite length number, only the highest 128 bits
-         is cached in the pow10_sig_table.
-
-         Now we have these bits:
-         sig1 (normalized 64bit)        : aaaaaaaa
-         sig2 (higher 64bit)            : bbbbbbbb
-         sig2_ext (lower 64bit)         : cccccccc
-         sig2_cut (extra unknown bits)  : dddddddddddd....
-
-         And the calculation process is:
-         ----------------------------------------
-                 aaaaaaaa *
-                 bbbbbbbbccccccccdddddddddddd....
-         ----------------------------------------
-         abababababababab +
-                 acacacacacacacac +
-                         adadadadadadadadadad....
-         ----------------------------------------
-         [hi____][lo____] +
-                 [hi2___][lo2___] +
-                         [unknown___________....]
-         ----------------------------------------
-
-         The addition with carry may affect higher bits, but if there is a 0
-         in higher bits, the bits higher than 0 will not be affected.
-
-         `lo2` + `unknown` may get a carry bit and may affect `hi2`, the max
-         value of `hi2` is 0xFFFFFFFFFFFFFFFE, so `hi2` will not overflow.
-
-         `lo` + `hi2` may also get a carry bit and may affect `hi`, but only
-         the highest significant 53 bits of `hi` is needed. If there is a 0
-         in the lower bits of `hi`, then all the following bits can be dropped.
-
-         To convert the result to IEEE-754 double number, we need to perform
-         correct rounding:
-         1. if bit 54 is 0, round down,
-         2. if bit 54 is 1 and any bit beyond bit 54 is 1, round up,
-         3. if bit 54 is 1 and all bits beyond bit 54 are 0, round to even,
-            as the extra bits is unknown, this case will not be handled here.
-         */
-
         u64 raw;
-        u64 sig1, sig2, sig2_ext, hi, lo, hi2, lo2, add, bits;
-        i32 exp2;
-        u32 lz;
-        bool exact = false, carry, round_up;
-
-        /* convert (10^exp) to (sig2 * 2^exp2) */
-        pow10_table_get_sig(exp, &sig2, &sig2_ext);
-        pow10_table_get_exp(exp, &exp2);
-
-        /* normalize and multiply */
-        lz = u64_lz_bits(sig);
-        sig1 = sig << lz;
-        exp2 -= (i32)lz;
-        u128_mul(sig1, sig2, &hi, &lo);
-
-        /*
-         The `hi` is in range [0x4000000000000000, 0xFFFFFFFFFFFFFFFE],
-         To get normalized value, `hi` should be shifted to the left by 0 or 1.
-
-         The highest significant 53 bits is used by IEEE-754 double number,
-         and the bit 54 is used to detect rounding direction.
-
-         The lowest (64 - 54 - 1) bits is used to check whether it contains 0.
-         */
-        bits = hi & (((u64)1 << (64 - 54 - 1)) - 1);
-        if (bits - 1 < (((u64)1 << (64 - 54 - 1)) - 2)) {
-            /*
-             (bits != 0 && bits != 0x1FF) => (bits - 1 < 0x1FF - 1)
-             The `bits` is not zero, so we don't need to check `round to even`
-             case. The `bits` contains bit `0`, so we can drop the extra bits
-             after `0`.
-             */
-            exact = true;
-
-        } else {
-            /*
-             (bits == 0 || bits == 0x1FF)
-             The `bits` is filled with all `0` or all `1`, so we need to check
-             lower bits with another 64-bit multiplication.
-             */
-            u128_mul(sig1, sig2_ext, &hi2, &lo2);
-
-            add = lo + hi2;
-            if (add + 1 > (u64)1) {
-                /*
-                 (add != 0 && add != U64_MAX) => (add + 1 > 1)
-                 The `add` is not zero, so we don't need to check `round to
-                 even` case. The `add` contains bit `0`, so we can drop the
-                 extra bits after `0`. The `hi` cannot be U64_MAX, so it will
-                 not overflow.
-                 */
-                carry = add < lo || add < hi2;
-                hi += carry;
-                exact = true;
-            }
-        }
-
-        if (exact) {
-            /* normalize */
-            lz = hi < ((u64)1 << 63);
-            hi <<= lz;
-            exp2 -= (i32)lz;
-            exp2 += 64;
-
-            /* test the bit 54 and get rounding direction */
-            round_up = (hi & ((u64)1 << (64 - 54))) > (u64)0;
-            hi += (round_up ? ((u64)1 << (64 - 54)) : (u64)0);
-
-            /* test overflow */
-            if (hi < ((u64)1 << (64 - 54))) {
-                hi = ((u64)1 << 63);
-                exp2 += 1;
-            }
-
-            /* This is a normal number, convert it to IEEE-754 format. */
-            hi >>= F64_BITS - F64_SIG_FULL_BITS;
-            exp2 += F64_BITS - F64_SIG_FULL_BITS + F64_SIG_BITS;
-            exp2 += F64_EXP_BIAS;
-            raw = ((u64)exp2 << F64_SIG_BITS) | (hi & F64_SIG_MASK);
-            return_f64_bin(raw);
-        }
+        if (f64_from_dec(sig, exp, &raw)) return_f64_bin(raw);
     }
 
     /*
@@ -4838,7 +4895,7 @@ static_inline bool read_uni_esc(u8 **src_ptr, u8 **dst_ptr, const char **msg) {
 
     src += 2; /* skip `\u` */
     if (unlikely(!hex_load_4(src, &hi))) {
-        return_err(src - 2, "invalid escaped sequence in string");
+        return_err(src - 2, MSG_STR_ESC);
     }
     src += 4; /* skip hex */
     if (likely((hi & 0xF800) != 0xD800)) {
@@ -4948,6 +5005,10 @@ skip_ascii:
 
     repeat16_incr(expr_jump)
     src += 16;
+    while ((usize)(eof - src) >= sizeof(usize) &&
+           !word_has_str_esc(word_load(src))) {
+        src += sizeof(usize);
+    }
     goto skip_ascii;
     repeat16_incr(expr_stop)
 
@@ -4996,16 +5057,19 @@ skip_utf8:
         pos = src;
 #if YYJSON_DISABLE_UTF8_VALIDATION
         while (true) repeat8({
-            if (likely((*src & 0xF0) == 0xE0 && (!con || (usize)(eof - src) >= 3))) src += 3;
+            if (likely((*src & 0xF0) == 0xE0 &&
+                       (!con || (usize)(eof - src) >= 3))) src += 3;
             else break;
         })
         if (*src < 0x80) goto skip_ascii;
         while (true) repeat8({
-            if (likely((*src & 0xE0) == 0xC0 && (!con || (usize)(eof - src) >= 2))) src += 2;
+            if (likely((*src & 0xE0) == 0xC0 &&
+                       (!con || (usize)(eof - src) >= 2))) src += 2;
             else break;
         })
         while (true) repeat8({
-            if (likely((*src & 0xF8) == 0xF0 && (!con || (usize)(eof - src) >= 4))) src += 4;
+            if (likely((*src & 0xF8) == 0xF0 &&
+                       (!con || (usize)(eof - src) >= 4))) src += 4;
             else break;
         })
 #else
@@ -5026,7 +5090,7 @@ skip_utf8:
 #endif
         if (unlikely(pos == src)) {
             if (!has_allow(INVALID_UNICODE)) {
-                return_err(src, "invalid UTF-8 encoding in string");
+                return_err(src, MSG_STR_UTF8);
             }
             /* invalid UTF-8 should not be marked as NOESC, copy it */
             dst = src;
@@ -5097,7 +5161,7 @@ copy_escape:
                 } else if (quo == '\'' && *src == '\'') {
                     *dst++ = '\''; src++; break;
                 } else {
-                    return_err(src - 1, "invalid escaped sequence in string");
+                    return_err(src - 1, MSG_STR_ESC);
                 }
             }
         }
@@ -5111,9 +5175,9 @@ copy_escape:
     } else {
         if (!has_allow(INVALID_UNICODE) &&
             (!has_allow(UNESCAPED_CTRL) || char_is_eol(*src))) {
-            return_err(src, "unexpected control character in string");
+            return_err(src, MSG_STR_CTRL);
         }
-        if (src >= eof) return_err(src, "unclosed string");
+        if (src >= eof) return_err(src, MSG_STR_END);
         *dst++ = *src++;
     }
 
@@ -5142,6 +5206,15 @@ copy_ascii:
 
     byte_move_16(dst, src);
     dst += 16; src += 16;
+    if (quo == '"') {
+        while ((usize)(eof - src) >= sizeof(usize)) {
+            usize w = word_load(src);
+            if (word_has_str_esc(w)) break;
+            word_store(dst, w);
+            dst += sizeof(usize);
+            src += sizeof(usize);
+        }
+    }
     goto copy_ascii;
 
     /*
@@ -5202,9 +5275,7 @@ copy_utf8:
         }
 #endif
         if (unlikely(pos == src)) {
-            if (!has_allow(INVALID_UNICODE)) {
-                return_err(src, MSG_ERR_UTF8);
-            }
+            if (!has_allow(INVALID_UNICODE)) return_err(src, MSG_STR_UTF8);
             goto copy_ascii_stop_1;
         }
         goto copy_ascii;
@@ -5294,7 +5365,7 @@ skip_utf8:
             src += 4;
         } else {
 #if !YYJSON_DISABLE_UTF8_VALIDATION
-            if (!has_allow(INVALID_UNICODE)) return_err(src, MSG_ERR_UTF8);
+            if (!has_allow(INVALID_UNICODE)) return_err(src, MSG_STR_UTF8);
 #endif
             src += 1;
         }
@@ -5357,7 +5428,7 @@ copy_utf8:
             dst += 4; src += 4;
         } else {
 #if !YYJSON_DISABLE_UTF8_VALIDATION
-            if (!has_allow(INVALID_UNICODE)) return_err(src, MSG_ERR_UTF8);
+            if (!has_allow(INVALID_UNICODE)) return_err(src, MSG_STR_UTF8);
 #endif
             *dst = *src;
             dst += 1; src += 1;
@@ -5473,7 +5544,7 @@ doc_end:
 
 fail_string:        return_err(cur, INVALID_STRING, msg);
 fail_number:        return_err(cur, INVALID_NUMBER, msg);
-fail_alloc:         return_err(cur, MEMORY_ALLOCATION, MSG_MALLOC);
+fail_alloc:         return_err(cur, MEMORY_ALLOCATION, MSG_ALLOC);
 fail_literal_true:  return_err(cur, LITERAL, MSG_CHAR_T);
 fail_literal_false: return_err(cur, LITERAL, MSG_CHAR_F);
 fail_literal_null:  return_err(cur, LITERAL, MSG_CHAR_N);
@@ -5590,6 +5661,12 @@ arr_begin:
     ctn_len = 0;
 
 arr_val_begin:
+    if (likely(char_is_num(*cur))) {
+        val_incr();
+        ctn_len++;
+        if (likely(read_num(&cur, pre, flg, val, &msg))) goto arr_val_end;
+        goto fail_number;
+    }
     if (*cur == '{') {
         cur++;
         goto obj_begin;
@@ -5597,12 +5674,6 @@ arr_val_begin:
     if (*cur == '[') {
         cur++;
         goto arr_begin;
-    }
-    if (char_is_num(*cur)) {
-        val_incr();
-        ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto arr_val_end;
-        goto fail_number;
     }
     if (*cur == '"') {
         val_incr();
@@ -5642,8 +5713,7 @@ arr_val_begin:
         while (char_is_space(*++cur));
         goto arr_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val_incr();
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto arr_val_end;
@@ -5772,17 +5842,17 @@ obj_key_end:
     goto fail_character_obj_sep;
 
 obj_val_begin:
+    if (likely(char_is_num(*cur))) {
+        val++;
+        ctn_len++;
+        if (likely(read_num(&cur, pre, flg, val, &msg))) goto obj_val_end;
+        goto fail_number;
+    }
     if (*cur == '"') {
         val++;
         ctn_len++;
         if (likely(read_str(&cur, eof, flg, val, &msg))) goto obj_val_end;
         goto fail_string;
-    }
-    if (char_is_num(*cur)) {
-        val++;
-        ctn_len++;
-        if (likely(read_num(&cur, pre, flg, val, &msg))) goto obj_val_end;
-        goto fail_number;
     }
     if (*cur == '{') {
         cur++;
@@ -5817,8 +5887,7 @@ obj_val_begin:
         while (char_is_space(*++cur));
         goto obj_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val++;
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto obj_val_end;
@@ -5896,7 +5965,7 @@ doc_end:
 
 fail_string:            return_err(cur, INVALID_STRING, msg);
 fail_number:            return_err(cur, INVALID_NUMBER, msg);
-fail_alloc:             return_err(cur, MEMORY_ALLOCATION, MSG_MALLOC);
+fail_alloc:             return_err(cur, MEMORY_ALLOCATION, MSG_ALLOC);
 fail_trailing_comma:    return_err(cur, JSON_STRUCTURE, MSG_COMMA);
 fail_literal_true:      return_err(cur, LITERAL, MSG_CHAR_T);
 fail_literal_false:     return_err(cur, LITERAL, MSG_CHAR_F);
@@ -5915,10 +5984,10 @@ fail_depth:             return_err(cur, DEPTH, MSG_DEPTH);
 }
 
 /** Read JSON document (accept all style, but optimized for pretty). */
-static_inline yyjson_doc *read_root_pretty(u8 *hdr, u8 *cur, u8 *eof,
-                                           yyjson_alc alc,
-                                           yyjson_read_flag flg,
-                                           yyjson_read_err *err) {
+static_noinline yyjson_doc *read_root_pretty(u8 *hdr, u8 *cur, u8 *eof,
+                                             yyjson_alc alc,
+                                             yyjson_read_flag flg,
+                                             yyjson_read_err *err) {
 #define return_err(_pos, _code, _msg) do { \
     if (is_truncated_end(hdr, _pos, eof, YYJSON_READ_ERROR_##_code, flg)) { \
         err->pos = (usize)(eof - hdr); \
@@ -6020,19 +6089,16 @@ arr_begin:
     ctn = val;
     ctn_len = 0;
     if (*cur == '\n') cur++;
+    else goto arr_val_read;
 
 arr_val_begin:
-#if YYJSON_IS_REAL_GCC
-    while (true) repeat16({
-        if (byte_match_2(cur, "  ")) cur += 2;
+    while (true) repeat8({
+        if (byte_match_4(cur, "    ")) cur += 4;
         else break;
     })
-#else
-    while (true) repeat16({
-        if (likely(byte_match_2(cur, "  "))) cur += 2;
-        else break;
-    })
-#endif
+    if (byte_match_2(cur, "  ")) cur += 2;
+    if (*cur == ' ') cur++;
+arr_val_read:
 
     if (*cur == '{') {
         cur++;
@@ -6083,11 +6149,11 @@ arr_val_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        while (*++cur == '\t');
+        if (*cur == '\n') cur++;
         goto arr_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val_incr();
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto arr_val_end;
@@ -6112,7 +6178,8 @@ arr_val_end:
     }
     if (*cur == ',') {
         cur++;
-        goto arr_val_begin;
+        if (*cur == ' ') cur++;
+        goto arr_val_read;
     }
     if (*cur == ']') {
         cur++;
@@ -6170,17 +6237,12 @@ obj_begin:
     if (*cur == '\n') cur++;
 
 obj_key_begin:
-#if YYJSON_IS_REAL_GCC
-    while (true) repeat16({
-        if (byte_match_2(cur, "  ")) cur += 2;
+    while (true) repeat8({
+        if (byte_match_4(cur, "    ")) cur += 4;
         else break;
     })
-#else
-    while (true) repeat16({
-        if (likely(byte_match_2(cur, "  "))) cur += 2;
-        else break;
-    })
-#endif
+    if (byte_match_2(cur, "  ")) cur += 2;
+    if (*cur == ' ') cur++;
     if (likely(*cur == '"')) {
         val_incr();
         ctn_len++;
@@ -6195,7 +6257,8 @@ obj_key_begin:
         goto fail_trailing_comma;
     }
     if (char_is_space(*cur)) {
-        while (char_is_space(*++cur));
+        while (*++cur == '\t');
+        if (*cur == '\n') cur++;
         goto obj_key_begin;
     }
     if (has_allow(SINGLE_QUOTED_STR) && *cur == '\'') {
@@ -6225,6 +6288,11 @@ obj_key_end:
     }
     if (*cur == ':') {
         cur++;
+        goto obj_val_begin;
+    }
+    if (byte_match_2(cur, " :")) {
+        cur += 2;
+        if (*cur == ' ') cur++;
         goto obj_val_begin;
     }
     if (char_is_space(*cur)) {
@@ -6283,8 +6351,7 @@ obj_val_begin:
         while (char_is_space(*++cur));
         goto obj_val_begin;
     }
-    if (has_allow(INF_AND_NAN) &&
-        (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
+    if (has_allow(INF_AND_NAN) && (*cur == 'i' || *cur == 'I' || *cur == 'N')) {
         val++;
         ctn_len++;
         if (read_inf_or_nan(&cur, pre, flg, val)) goto obj_val_end;
@@ -6368,7 +6435,7 @@ doc_end:
 
 fail_string:            return_err(cur, INVALID_STRING, msg);
 fail_number:            return_err(cur, INVALID_NUMBER, msg);
-fail_alloc:             return_err(cur, MEMORY_ALLOCATION, MSG_MALLOC);
+fail_alloc:             return_err(cur, MEMORY_ALLOCATION, MSG_ALLOC);
 fail_trailing_comma:    return_err(cur, JSON_STRUCTURE, MSG_COMMA);
 fail_literal_true:      return_err(cur, LITERAL, MSG_CHAR_T);
 fail_literal_false:     return_err(cur, LITERAL, MSG_CHAR_F);
@@ -6411,27 +6478,27 @@ yyjson_doc *yyjson_read_opts(char *dat, usize len,
 
     /* validate input parameters */
     if (!err) err = &tmp_err;
-    if (unlikely(!dat)) return_err(0, INVALID_PARAMETER, "input data is NULL");
-    if (unlikely(!len)) return_err(0, INVALID_PARAMETER, "input length is 0");
+    if (unlikely(!dat)) return_err(0, INVALID_PARAMETER, MSG_NULL("dat"));
+    if (unlikely(!len)) return_err(0, INVALID_PARAMETER, MSG_ZERO("len"));
 
-    /* add 4-byte zero padding for input data if necessary */
+    /* add zero padding for input data if necessary */
     if (has_flg(INSITU)) {
         hdr = (u8 *)dat;
         eof = (u8 *)dat + len;
         cur = (u8 *)dat;
     } else {
-        if (unlikely(len >= USIZE_MAX - YYJSON_PADDING_SIZE)) {
-            return_err(0, MEMORY_ALLOCATION, MSG_MALLOC);
+        if (unlikely(len >= USIZE_MAX - YYJSON_DOM_PADDING_SIZE)) {
+            return_err(0, MEMORY_ALLOCATION, MSG_ALLOC);
         }
-        hdr = (u8 *)alc.malloc(alc.ctx, len + YYJSON_PADDING_SIZE);
+        hdr = (u8 *)alc.malloc(alc.ctx, len + YYJSON_DOM_PADDING_SIZE);
         if (unlikely(!hdr)) {
-            return_err(0, MEMORY_ALLOCATION, MSG_MALLOC);
+            return_err(0, MEMORY_ALLOCATION, MSG_ALLOC);
         }
         eof = hdr + len;
         cur = hdr;
         memcpy(hdr, dat, len);
     }
-    memset(eof, 0, YYJSON_PADDING_SIZE);
+    memset(eof, 0, YYJSON_DOM_PADDING_SIZE);
 
     if (has_allow(BOM)) {
         if (len >= 3 && is_utf8_bom(cur)) cur += 3;
@@ -6448,7 +6515,7 @@ yyjson_doc *yyjson_read_opts(char *dat, usize len,
             }
         }
         if (unlikely(cur >= eof)) {
-            return_err(0, EMPTY_CONTENT, "input data is empty");
+            return_err(0, EMPTY_CONTENT, MSG_DAT_EMPTY);
         }
     }
 
@@ -6498,7 +6565,7 @@ yyjson_doc *yyjson_read_file(const char *path,
     FILE *file;
 
     if (!err) err = &tmp_err;
-    if (unlikely(!path)) return_err(INVALID_PARAMETER, "input path is NULL");
+    if (unlikely(!path)) return_err(INVALID_PARAMETER, MSG_NULL("path"));
 
     file = fopen_readonly(path);
     if (unlikely(!file)) return_err(FILE_OPEN, MSG_FREAD);
@@ -6533,7 +6600,7 @@ yyjson_doc *yyjson_read_fp(FILE *file,
 
     /* validate input parameters */
     if (!err) err = &tmp_err;
-    if (unlikely(!file)) return_err(INVALID_PARAMETER, "input file is NULL");
+    if (unlikely(!file)) return_err(INVALID_PARAMETER, MSG_NULL("fp"));
 
     /* get current position */
     file_pos = ftell(file);
@@ -6557,10 +6624,10 @@ yyjson_doc *yyjson_read_fp(FILE *file,
         /* read the entire file in one call */
         usize read_size;
         dat_size = (usize)file_size;
-        buf_size = dat_size + YYJSON_PADDING_SIZE;
+        buf_size = dat_size + YYJSON_DOM_PADDING_SIZE;
         buf = alc.malloc(alc.ctx, buf_size);
         if (buf == NULL) {
-            return_err(MEMORY_ALLOCATION, MSG_MALLOC);
+            return_err(MEMORY_ALLOCATION, MSG_ALLOC);
         }
         read_size = fread_safe(buf, dat_size, file);
         if (read_size != dat_size) {
@@ -6575,21 +6642,21 @@ yyjson_doc *yyjson_read_fp(FILE *file,
         usize read_size;
         void *tmp;
 
-        buf_size = YYJSON_PADDING_SIZE;
+        buf_size = YYJSON_DOM_PADDING_SIZE;
         while (true) {
             if (buf_size + chunk_now < buf_size) { /* overflow */
-                return_err(MEMORY_ALLOCATION, MSG_MALLOC);
+                return_err(MEMORY_ALLOCATION, MSG_ALLOC);
             }
             buf_size += chunk_now;
             if (!buf) {
                 buf = alc.malloc(alc.ctx, buf_size);
-                if (!buf) return_err(MEMORY_ALLOCATION, MSG_MALLOC);
+                if (!buf) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
             } else {
                 tmp = alc.realloc(alc.ctx, buf, buf_size - chunk_now, buf_size);
-                if (!tmp) return_err(MEMORY_ALLOCATION, MSG_MALLOC);
+                if (!tmp) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
                 buf = tmp;
             }
-            tmp = ((u8 *)buf) + buf_size - YYJSON_PADDING_SIZE - chunk_now;
+            tmp = ((u8 *)buf) + buf_size - YYJSON_DOM_PADDING_SIZE - chunk_now;
             read_size = fread_safe(tmp, chunk_now, file);
             dat_size += read_size;
             if (read_size != chunk_now) {
@@ -6604,9 +6671,9 @@ yyjson_doc *yyjson_read_fp(FILE *file,
 
     /* read JSON */
     if (unlikely(!dat_size)) {
-        return_err(EMPTY_CONTENT, "input data is empty");
+        return_err(EMPTY_CONTENT, MSG_DAT_EMPTY);
     }
-    memset((u8 *)buf + dat_size, 0, YYJSON_PADDING_SIZE);
+    memset((u8 *)buf + dat_size, 0, YYJSON_DOM_PADDING_SIZE);
     flg |= YYJSON_READ_INSITU;
     doc = yyjson_read_opts((char *)buf, dat_size, flg, &alc, err);
     if (doc) {
@@ -6649,27 +6716,27 @@ const char *yyjson_read_number(const char *dat,
     if (!err) err = &tmp_err;
     memset(err, 0, sizeof(*err));
     if (unlikely(!dat)) {
-        return_err(cur, INVALID_PARAMETER, "input data is NULL");
+        return_err(cur, INVALID_PARAMETER, MSG_NULL("dat"));
     }
     if (unlikely(!val)) {
-        return_err(cur, INVALID_PARAMETER, "output value is NULL");
+        return_err(cur, INVALID_PARAMETER, MSG_NULL("val"));
     }
 
 #if YYJSON_DISABLE_FAST_FP_CONV
     if (!alc) alc = &YYJSON_DEFAULT_ALC;
     dat_len = strlen(dat);
-    if (dat_len + YYJSON_PADDING_SIZE <= sizeof(buf)) {
+    if (dat_len + YYJSON_DOM_PADDING_SIZE <= sizeof(buf)) {
         hdr = buf;
         cur = hdr;
     } else {
-        hdr = (u8 *)alc->malloc(alc->ctx, dat_len + YYJSON_PADDING_SIZE);
+        hdr = (u8 *)alc->malloc(alc->ctx, dat_len + YYJSON_DOM_PADDING_SIZE);
         cur = hdr;
         if (unlikely(!hdr)) {
-            return_err(cur, MEMORY_ALLOCATION, MSG_MALLOC);
+            return_err(cur, MEMORY_ALLOCATION, MSG_ALLOC);
         }
     }
     memcpy(hdr, dat, dat_len);
-    memset(hdr + dat_len, 0, YYJSON_PADDING_SIZE);
+    memset(hdr + dat_len, 0, YYJSON_DOM_PADDING_SIZE);
 #endif
 
 #if YYJSON_DISABLE_FAST_FP_CONV
@@ -6743,7 +6810,7 @@ yyjson_incr_state *yyjson_incr_new(char *buf, size_t buf_len,
     flg &= ~YYJSON_READ_ALLOW_INVALID_UNICODE;
 
     if (unlikely(!buf)) return NULL;
-    if (unlikely(buf_len >= USIZE_MAX - YYJSON_PADDING_SIZE)) return NULL;
+    if (unlikely(buf_len >= USIZE_MAX - YYJSON_DOM_PADDING_SIZE)) return NULL;
     state = (yyjson_incr_state *)alc.malloc(alc.ctx, sizeof(*state));
     if (!state) return NULL;
     memset(state, 0, sizeof(yyjson_incr_state));
@@ -6751,18 +6818,19 @@ yyjson_incr_state *yyjson_incr_new(char *buf, size_t buf_len,
     state->flg = flg;
     state->buf_len = buf_len;
 
-    /* add 4-byte zero padding for input data if necessary */
+    /* add zero padding for input data if necessary */
     if (has_flg(INSITU)) {
         state->hdr = (u8 *)buf;
     } else {
-        state->hdr = (u8 *)alc.malloc(alc.ctx, buf_len + YYJSON_PADDING_SIZE);
+        state->hdr = (u8 *)alc.malloc(alc.ctx,
+                                      buf_len + YYJSON_DOM_PADDING_SIZE);
         if (unlikely(!state->hdr)) {
             alc.free(alc.ctx, state);
             return NULL;
         }
         memcpy(state->hdr, buf, buf_len);
     }
-    memset(state->hdr + buf_len, 0, YYJSON_PADDING_SIZE);
+    memset(state->hdr + buf_len, 0, YYJSON_DOM_PADDING_SIZE);
     state->cur = state->hdr;
     state->raw_ptr = state->raw_end;
     state->label = LABEL_doc_begin;
@@ -6844,7 +6912,7 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
 #define check_maybe_truncated_number() do { \
     if (unlikely(cur >= end)) { \
         if (unlikely(cur > state->cur + INCR_NUM_MAX_LEN)) { \
-            msg = "number too long"; \
+            msg = "number length limit exceeded"; \
             goto fail_number; \
         } \
         goto unexpected_end; \
@@ -6881,13 +6949,13 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
     /* validate input parameters */
     if (!err) err = &tmp_err;
     if (unlikely(!state)) {
-        return_err_inv_param("input state is NULL");
+        return_err_inv_param(MSG_NULL("state"));
     }
     if (unlikely(!len)) {
-        return_err_inv_param("input length is 0");
+        return_err_inv_param(MSG_ZERO("len"));
     }
     if (unlikely(len > state->buf_len)) {
-        return_err_inv_param("length is greater than total input length");
+        return_err_inv_param("parameter 'len' is greater than total length");
     }
 
     /* restore state saved from the previous call */
@@ -6925,7 +6993,7 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
     case LABEL_obj_val_begin: goto obj_val_begin;
     case LABEL_obj_val_end: goto obj_val_end;
     case LABEL_doc_end: goto doc_end;
-    default: return_err_inv_param("invalid incremental state");
+    default: return_err_inv_param(MSG_INVALID("state"));
     }
 
 doc_begin:
@@ -6936,7 +7004,7 @@ doc_begin:
             /* whitespace only: empty once all input is available,
                otherwise more data may still bring a document */
             if (unlikely(len >= state->buf_len)) {
-                return_err(hdr, EMPTY_CONTENT, "input data is empty");
+                return_err(hdr, EMPTY_CONTENT, MSG_DAT_EMPTY);
             }
             state->cur = cur;
             goto unexpected_end;
@@ -7324,7 +7392,7 @@ unexpected_end:
 fail_alloc:
     err->pos = (usize)(cur - hdr);
     err->code = YYJSON_READ_ERROR_MEMORY_ALLOCATION;
-    err->msg = MSG_MALLOC;
+    err->msg = MSG_ALLOC;
     *end = saved_end;
     return NULL;
 fail_string:            return_err(cur, INVALID_STRING, msg);
@@ -7437,22 +7505,22 @@ static_inline u8 *write_u32_len_4(u32 val, u8 *buf) {
 }
 
 static_inline u8 *write_u32_len_1_to_8(u32 val, u8 *buf) {
-    u32 aa, bb, cc, dd, aabb, bbcc, ccdd, lz;
+    u32 aa, bb, cc, dd, aabb, bbcc, ccdd;
+    usize lz;
 
     if (val < 100) {                                /* 1-2 digits: aa */
         lz = val < 10;                              /* leading zero: 0 or 1 */
         byte_copy_2(buf + 0, digit_table + val * 2 + lz);
-        buf -= lz;
-        return buf + 2;
+        return buf + 2 - lz;
 
     } else if (val < 10000) {                       /* 3-4 digits: aabb */
         aa = (val * 5243) >> 19;                    /* (val / 100) */
         bb = val - aa * 100;                        /* (val % 100) */
         lz = aa < 10;                               /* leading zero: 0 or 1 */
         byte_copy_2(buf + 0, digit_table + aa * 2 + lz);
-        buf -= lz;
-        byte_copy_2(buf + 2, digit_table + bb * 2);
-        return buf + 4;
+        buf = buf + 2 - lz;
+        byte_copy_2(buf + 0, digit_table + bb * 2);
+        return buf + 2;
 
     } else if (val < 1000000) {                     /* 5-6 digits: aabbcc */
         aa = (u32)(((u64)val * 429497) >> 32);      /* (val / 10000) */
@@ -7461,10 +7529,10 @@ static_inline u8 *write_u32_len_1_to_8(u32 val, u8 *buf) {
         cc = bbcc - bb * 100;                       /* (bbcc % 100) */
         lz = aa < 10;                               /* leading zero: 0 or 1 */
         byte_copy_2(buf + 0, digit_table + aa * 2 + lz);
-        buf -= lz;
-        byte_copy_2(buf + 2, digit_table + bb * 2);
-        byte_copy_2(buf + 4, digit_table + cc * 2);
-        return buf + 6;
+        buf = buf + 2 - lz;
+        byte_copy_2(buf + 0, digit_table + bb * 2);
+        byte_copy_2(buf + 2, digit_table + cc * 2);
+        return buf + 4;
 
     } else {                                        /* 7-8 digits: aabbccdd */
         aabb = (u32)(((u64)val * 109951163) >> 40); /* (val / 10000) */
@@ -7475,16 +7543,17 @@ static_inline u8 *write_u32_len_1_to_8(u32 val, u8 *buf) {
         dd = ccdd - cc * 100;                       /* (ccdd % 100) */
         lz = aa < 10;                               /* leading zero: 0 or 1 */
         byte_copy_2(buf + 0, digit_table + aa * 2 + lz);
-        buf -= lz;
-        byte_copy_2(buf + 2, digit_table + bb * 2);
-        byte_copy_2(buf + 4, digit_table + cc * 2);
-        byte_copy_2(buf + 6, digit_table + dd * 2);
-        return buf + 8;
+        buf = buf + 2 - lz;
+        byte_copy_2(buf + 0, digit_table + bb * 2);
+        byte_copy_2(buf + 2, digit_table + cc * 2);
+        byte_copy_2(buf + 4, digit_table + dd * 2);
+        return buf + 6;
     }
 }
 
 static_inline u8 *write_u32_len_5_to_8(u32 val, u8 *buf) {
-    u32 aa, bb, cc, dd, aabb, bbcc, ccdd, lz;
+    u32 aa, bb, cc, dd, aabb, bbcc, ccdd;
+    usize lz;
 
     if (val < 1000000) {                            /* 5-6 digits: aabbcc */
         aa = (u32)(((u64)val * 429497) >> 32);      /* (val / 10000) */
@@ -7493,10 +7562,10 @@ static_inline u8 *write_u32_len_5_to_8(u32 val, u8 *buf) {
         cc = bbcc - bb * 100;                       /* (bbcc % 100) */
         lz = aa < 10;                               /* leading zero: 0 or 1 */
         byte_copy_2(buf + 0, digit_table + aa * 2 + lz);
-        buf -= lz;
-        byte_copy_2(buf + 2, digit_table + bb * 2);
-        byte_copy_2(buf + 4, digit_table + cc * 2);
-        return buf + 6;
+        buf = buf + 2 - lz;
+        byte_copy_2(buf + 0, digit_table + bb * 2);
+        byte_copy_2(buf + 2, digit_table + cc * 2);
+        return buf + 4;
 
     } else {                                        /* 7-8 digits: aabbccdd */
         aabb = (u32)(((u64)val * 109951163) >> 40); /* (val / 10000) */
@@ -7507,11 +7576,11 @@ static_inline u8 *write_u32_len_5_to_8(u32 val, u8 *buf) {
         dd = ccdd - cc * 100;                       /* (ccdd % 100) */
         lz = aa < 10;                               /* leading zero: 0 or 1 */
         byte_copy_2(buf + 0, digit_table + aa * 2 + lz);
-        buf -= lz;
-        byte_copy_2(buf + 2, digit_table + bb * 2);
-        byte_copy_2(buf + 4, digit_table + cc * 2);
-        byte_copy_2(buf + 6, digit_table + dd * 2);
-        return buf + 8;
+        buf = buf + 2 - lz;
+        byte_copy_2(buf + 0, digit_table + bb * 2);
+        byte_copy_2(buf + 2, digit_table + cc * 2);
+        byte_copy_2(buf + 4, digit_table + dd * 2);
+        return buf + 6;
     }
 }
 
@@ -7611,7 +7680,7 @@ static_inline u8 *write_u64_len_1_to_17(u64 val, u8 *buf) {
  For example, input 123456000, output "123456".
  */
 static_inline u8 *write_u32_len_7_to_9_trim(u32 val, u8 *buf) {
-    bool lz;
+    usize lz;
     u32 tz, tz1, tz2;
 
     u32 abbcc = val / 10000;                        /* (abbccddee / 10000) */
@@ -7626,25 +7695,23 @@ static_inline u8 *write_u32_len_7_to_9_trim(u32 val, u8 *buf) {
     buf += a > 0;
     lz = bb < 10 && a == 0;
     byte_copy_2(buf + 0, digit_table + bb * 2 + lz);
-    buf -= lz;
-    byte_copy_2(buf + 2, digit_table + cc * 2);
+    buf = buf + 2 - lz;
+    byte_copy_2(buf + 0, digit_table + cc * 2);
 
     if (ddee) {
         u32 dd = (ddee * 5243) >> 19;               /* (ddee / 100) */
         u32 ee = ddee - dd * 100;                   /* (ddee % 100) */
-        byte_copy_2(buf + 4, digit_table + dd * 2);
-        byte_copy_2(buf + 6, digit_table + ee * 2);
+        byte_copy_2(buf + 2, digit_table + dd * 2);
+        byte_copy_2(buf + 4, digit_table + ee * 2);
         tz1 = dec_trailing_zero_table[dd];
         tz2 = dec_trailing_zero_table[ee];
         tz = ee ? tz2 : (tz1 + 2);
-        buf += 8 - tz;
-        return buf;
+        return buf + 6 - tz;
     } else {
         tz1 = dec_trailing_zero_table[bb];
         tz2 = dec_trailing_zero_table[cc];
         tz = cc ? tz2 : (tz1 + tz2);
-        buf += 4 - tz;
-        return buf;
+        return buf + 2 - tz;
     }
 }
 
@@ -8066,8 +8133,7 @@ static_inline u8 *write_inf_or_nan(u8 *buf, yyjson_write_flag flg,
  2. Keep the decimal point to indicate that the number is floating-point.
  3. Remove positive sign in the exponent part.
  */
-static_noinline u8 *write_f32_raw(u8 *buf, u64 raw_f64,
-                                  yyjson_write_flag flg) {
+static_noinline u8 *write_f32_raw(u8 *buf, u64 raw_f64, yyjson_write_flag flg) {
     u32 sig_bin, sig_dec, sig_raw;
     i32 exp_bin, exp_dec, sig_len, dot_ofs;
     u32 exp_raw, raw;
@@ -8464,7 +8530,7 @@ static_noinline u8 *write_f64_raw_fixed(u8 *buf, u64 raw, yyjson_write_flag flg,
 #else /* FP_WRITER */
 
 static_noinline u8 *write_fp_reformat(u8 *buf, int len,
-                                    yyjson_write_flag flg, bool fixed) {
+                                      yyjson_write_flag flg, bool fixed) {
     u8 *cur = buf;
     if (unlikely(len < 1 || len >= FP_BUF_LEN)) return NULL;
     cur += (*cur == '-');
@@ -8537,7 +8603,8 @@ static_noinline u8 *write_fp_reformat(u8 *buf, int len,
 
 /** Write a double number (requires 40 bytes buffer). */
 static_noinline u8 *write_f64_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
-#if defined(DBL_DECIMAL_DIG) && DBL_DECIMAL_DIG < F64_DEC_DIG
+#if defined(DBL_DECIMAL_DIG) && (DBL_DECIMAL_DIG > 0) && \
+    (DBL_DECIMAL_DIG < F64_DEC_DIG)
     int dig = DBL_DECIMAL_DIG;
 #else
     int dig = F64_DEC_DIG;
@@ -8549,7 +8616,8 @@ static_noinline u8 *write_f64_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
 
 /** Write a double number (requires 40 bytes buffer). */
 static_noinline u8 *write_f32_raw(u8 *buf, u64 raw, yyjson_write_flag flg) {
-#if defined(FLT_DECIMAL_DIG) && FLT_DECIMAL_DIG < F32_DEC_DIG
+#if defined(FLT_DECIMAL_DIG) && (FLT_DECIMAL_DIG > 0) && \
+    (FLT_DECIMAL_DIG < F32_DEC_DIG)
     int dig = FLT_DECIMAL_DIG;
 #else
     int dig = F32_DEC_DIG;
@@ -8998,84 +9066,91 @@ static_inline u8 *write_raw(u8 *cur, const u8 *raw, usize raw_len) {
  */
 static_inline u8 *write_str_noesc(u8 *cur, const u8 *str, usize str_len) {
     *cur++ = '"';
-    while (str_len >= 16) {
-        byte_copy_16(cur, str);
-        cur += 16;
-        str += 16;
-        str_len -= 16;
+    if (str_len < 4) {
+        usize i;
+        for (i = 0; i < str_len; i++) cur[i] = str[i];
+    } else {
+        byte_copy_fast(cur, str, str_len);
     }
-    while (str_len >= 4) {
-        byte_copy_4(cur, str);
-        cur += 4;
-        str += 4;
-        str_len -= 4;
-    }
-    while (str_len) {
-        *cur++ = *str++;
-        str_len -= 1;
-    }
+    cur += str_len;
     *cur++ = '"';
     return cur;
 }
 
 /**
- Write UTF-8 string (requires len * 6 + 2 bytes buffer).
+ Write UTF-8 string without quotes.
+ NULL `lim` requires `len * 6 + 1` bytes buffer.
  @param cur Buffer cursor.
  @param esc Escape unicode.
  @param inv Allow invalid unicode.
- @param str A UTF-8 string, null-terminator is not required.
+ @param str Input cursor, advanced on success; no null-terminator required.
  @param str_len Length of string in bytes.
  @param enc_table Encode type table for character.
+ @param hex_table Hexadecimal digit pairs for escapes.
+ @param lim Optional output bound, or NULL.
  @return The buffer cursor after string, or NULL on invalid unicode.
  */
-static_inline u8 *write_str(u8 *cur, bool esc, bool inv,
-                            const u8 *str, usize str_len,
-                            const char_enc_type *enc_table,
-                            const u8 *hex_table) {
+static_inline u8 *write_str_body(u8 *cur, bool esc, bool inv,
+                                 const u8 **str, usize str_len,
+                                 const char_enc_type *enc_table,
+                                 const u8 *hex_table, u8 *lim) {
     /* The replacement character U+FFFD, used to indicate invalid character.
        Looked up via hex_table so that LOWERCASE_HEX produces "fffd" while
        the default produces "FFFD". */
     const v32 pre = {{ '\\', 'u', '0', '0' }};
 
-    const u8 *src = str;
-    const u8 *end = str + str_len;
-    *cur++ = '"';
+    const u8 *src = *str;
+    const u8 *end = src + str_len;
+    const u8 *ascii_end;
+    const bool no_slash = !enc_table[(u8)'/'];
 
 copy_ascii:
-    /*
-     Copy continuous ASCII, loop unrolling, same as the following code:
-
-         while (end > src) (
-            if (unlikely(enc_table[*src])) break;
-            *cur++ = *src++;
-         );
-     */
-#define expr_jump(i) \
-    if (unlikely(enc_table[src[i]])) goto stop_char_##i;
+    ascii_end = end;
+    if (lim && (usize)(lim - cur) < (usize)(end - src)) {
+        ascii_end = src + (lim - cur);
+    }
+#define expr_jump(i) if (unlikely(enc_table[src[i]])) goto stop_char_##i;
 
 #define expr_stop(i) \
     stop_char_##i: \
     memcpy(cur, src, i); \
     cur += i; src += i; goto copy_utf8;
 
-    while (end - src >= 16) {
-        repeat16_incr(expr_jump)
-        byte_copy_16(cur, src);
-        cur += 16; src += 16;
+    /* Long plain runs use four-word at a time, then one word. Short runs
+       or '/' escaping use the table to avoid extra scans near escapes. */
+    if (likely(no_slash) && (usize)(ascii_end - src) >= sizeof(usize) * 6) {
+        while ((usize)(ascii_end - src) >= sizeof(usize) * 4 &&
+               word_copy_plain4(cur, src)) {
+            cur += sizeof(usize) * 4;
+            src += sizeof(usize) * 4;
+        }
+        while ((usize)(ascii_end - src) >= sizeof(usize)) {
+            usize w = word_load(src);
+            if (unlikely(word_has_str_esc(w))) break;
+            word_store(cur, w);
+            cur += sizeof(usize);
+            src += sizeof(usize);
+        }
+    } else {
+        while (ascii_end - src >= 16) {
+            repeat16_incr(expr_jump)
+            byte_copy_16(cur, src);
+            cur += 16; src += 16;
+        }
     }
 
-    while (end - src >= 4) {
+    while (ascii_end - src >= 4) {
         repeat4_incr(expr_jump)
         byte_copy_4(cur, src);
         cur += 4; src += 4;
     }
 
-    while (end > src) {
+    while (ascii_end > src) {
         expr_jump(0)
         *cur++ = *src++;
     }
 
-    *cur++ = '"';
+    *str = src;
     return cur;
 
     repeat16_incr(expr_stop)
@@ -9084,6 +9159,8 @@ copy_ascii:
 #undef expr_stop
 
 copy_utf8:
+    /* 12 covers a surrogate pair and the 4-byte store for a 3-byte copy. */
+    if (lim && (usize)(lim - cur) < 12) goto copy_end;
     if (unlikely(src + 4 > end)) {
         if (end == src) goto copy_end;
         if (end - src < enc_table[*src] / 2) goto err_one;
@@ -9116,15 +9193,29 @@ copy_utf8:
             }
 #else
             u32 uni, tmp;
-            if (likely(src + 4 <= end)) {
+            const u8 *start = src;
+            const u8 *run_end = lim
+                ? src + yyjson_min((usize)(end - src), (usize)(lim - cur))
+                : end;
+            while ((usize)(run_end - src) >= 4) {
                 uni = byte_load_4(src);
-                if (unlikely(!is_utf8_seq3(uni))) goto err_cpy;
+                if (!is_utf8_seq3(uni)) {
+                    if (src == start) goto err_cpy;
+                    goto copy_utf8;
+                }
                 byte_copy_4(cur, src);
-            } else {
-                uni = byte_load_3(src);
-                if (unlikely(!is_utf8_seq3(uni))) goto err_cpy;
-                byte_copy_4(cur, &uni);
+                cur += 3;
+                src += 3;
             }
+            /* Finish a final 3-byte sequence without a fourth input byte.
+               A bounded writer must first recheck its output window. */
+            if (src != start && (lim || end - src != 3 ||
+                                 enc_table[*src] != CHAR_ENC_CPY_3)) {
+                goto copy_utf8;
+            }
+            uni = byte_load_3(src);
+            if (unlikely(!is_utf8_seq3(uni))) goto err_cpy;
+            byte_copy_4(cur, &uni);
 #endif
             cur += 3;
             src += 3;
@@ -9220,7 +9311,7 @@ copy_utf8:
     }
 
 copy_end:
-    *cur++ = '"';
+    *str = src;
     return cur;
 
 err_one:
@@ -9244,6 +9335,18 @@ err_esc:
     cur += 6;
     src += 1;
     goto copy_utf8;
+}
+
+/** Write a complete quoted string (requires len * 6 + 2 bytes). */
+static_inline u8 *write_str(u8 *cur, bool esc, bool inv,
+                            const u8 *str, usize str_len,
+                            const char_enc_type *enc_table,
+                            const u8 *hex_table) {
+    *cur++ = '"';
+    cur = write_str_body(cur, esc, inv, &str, str_len,
+                         enc_table, hex_table, NULL);
+    if (cur) *cur++ = '"';
+    return cur;
 }
 
 
@@ -9297,7 +9400,7 @@ static_inline u8 *write_indent(u8 *cur, usize level, usize spaces, bool tabs) {
 static bool write_dat_to_fp(FILE *fp, u8 *dat, usize len,
                             yyjson_write_err *err) {
     if (fwrite(dat, 1, len, fp) != len) {
-        err->msg = "file writing failed";
+        err->msg = MSG_FWRITE;
         err->code = YYJSON_WRITE_ERROR_FILE_WRITE;
         return false;
     }
@@ -9460,10 +9563,10 @@ static_inline u8 *write_root_single(yyjson_val *val,
     memset(err, 0, sizeof(yyjson_write_err));
     return hdr;
 
-fail_alloc: return_err(MEMORY_ALLOCATION, MSG_MALLOC);
-fail_type:  return_err(INVALID_VALUE_TYPE, MSG_ERR_TYPE);
+fail_alloc: return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+fail_type:  return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
 fail_num:   return_err(NAN_OR_INF, MSG_NAN_INF);
-fail_str:   return_err(INVALID_STRING, MSG_ERR_UTF8);
+fail_str:   return_err(INVALID_STRING, MSG_STR_UTF8);
 
 #undef return_err
 #undef check_str_len
@@ -9671,10 +9774,10 @@ doc_end:
     memset(err, 0, sizeof(yyjson_write_err));
     return hdr;
 
-fail_alloc: return_err(MEMORY_ALLOCATION, MSG_MALLOC);
-fail_type:  return_err(INVALID_VALUE_TYPE, MSG_ERR_TYPE);
+fail_alloc: return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+fail_type:  return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
 fail_num:   return_err(NAN_OR_INF, MSG_NAN_INF);
-fail_str:   return_err(INVALID_STRING, MSG_ERR_UTF8);
+fail_str:   return_err(INVALID_STRING, MSG_STR_UTF8);
 #if YYJSON_WRITER_DEPTH_LIMIT
 fail_depth: return_err(DEPTH, MSG_DEPTH);
 #endif
@@ -9915,10 +10018,10 @@ doc_end:
     memset(err, 0, sizeof(yyjson_write_err));
     return hdr;
 
-fail_alloc: return_err(MEMORY_ALLOCATION, MSG_MALLOC);
-fail_type:  return_err(INVALID_VALUE_TYPE, MSG_ERR_TYPE);
+fail_alloc: return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+fail_type:  return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
 fail_num:   return_err(NAN_OR_INF, MSG_NAN_INF);
-fail_str:   return_err(INVALID_STRING, MSG_ERR_UTF8);
+fail_str:   return_err(INVALID_STRING, MSG_STR_UTF8);
 #if YYJSON_WRITER_DEPTH_LIMIT
 fail_depth: return_err(DEPTH, MSG_DEPTH);
 #endif
@@ -9943,7 +10046,7 @@ static char *write_root(const yyjson_val *val,
 
     if (unlikely(!root)) {
         *dat_len = 0;
-        err->msg = "input JSON is NULL";
+        err->msg = MSG_NULL("val");
         err->code = YYJSON_READ_ERROR_INVALID_PARAMETER;
         return NULL;
     }
@@ -9997,7 +10100,7 @@ bool yyjson_val_write_file(const char *path,
 
     if (!err) err = &tmp_err;
     if (unlikely(!path || !*path)) {
-        err->msg = "input path is invalid";
+        err->msg = path ? MSG_EMPTY("path") : MSG_NULL("path");
         err->code = YYJSON_READ_ERROR_INVALID_PARAMETER;
         return false;
     }
@@ -10023,7 +10126,7 @@ bool yyjson_val_write_fp(FILE *fp,
 
     if (!err) err = &tmp_err;
     if (unlikely(!fp)) {
-        err->msg = "input fp is invalid";
+        err->msg = MSG_NULL("fp");
         err->code = YYJSON_READ_ERROR_INVALID_PARAMETER;
         return false;
     }
@@ -10061,7 +10164,7 @@ size_t yyjson_val_write_buf(char *buf, size_t buf_len,
                             yyjson_write_err *err) {
     if (unlikely(!buf || !buf_len)) {
         if (err) err->code = YYJSON_WRITE_ERROR_INVALID_PARAMETER;
-        if (err) err->msg = "input buf or buf_len is invalid";
+        if (err) err->msg = buf ? MSG_ZERO("buf_len") : MSG_NULL("buf");
         return 0;
     } else {
         write_root(val, flg, &YYJSON_NULL_ALC, buf, &buf_len, err);
@@ -10335,10 +10438,10 @@ doc_end:
     err->msg = NULL;
     return hdr;
 
-fail_alloc: return_err(MEMORY_ALLOCATION, MSG_MALLOC);
-fail_type:  return_err(INVALID_VALUE_TYPE, MSG_ERR_TYPE);
+fail_alloc: return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+fail_type:  return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
 fail_num:   return_err(NAN_OR_INF, MSG_NAN_INF);
-fail_str:   return_err(INVALID_STRING, MSG_ERR_UTF8);
+fail_str:   return_err(INVALID_STRING, MSG_STR_UTF8);
 #if YYJSON_WRITER_DEPTH_LIMIT
 fail_depth: return_err(DEPTH, MSG_DEPTH);
 #endif
@@ -10585,10 +10688,10 @@ doc_end:
     err->msg = NULL;
     return hdr;
 
-fail_alloc: return_err(MEMORY_ALLOCATION, MSG_MALLOC);
-fail_type:  return_err(INVALID_VALUE_TYPE, MSG_ERR_TYPE);
+fail_alloc: return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+fail_type:  return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
 fail_num:   return_err(NAN_OR_INF, MSG_NAN_INF);
-fail_str:   return_err(INVALID_STRING, MSG_ERR_UTF8);
+fail_str:   return_err(INVALID_STRING, MSG_STR_UTF8);
 #if YYJSON_WRITER_DEPTH_LIMIT
 fail_depth: return_err(DEPTH, MSG_DEPTH);
 #endif
@@ -10614,7 +10717,7 @@ static char *mut_write_root(const yyjson_mut_val *val,
 
     if (unlikely(!root)) {
         *dat_len = 0;
-        err->msg = "input JSON is NULL";
+        err->msg = MSG_NULL("val");
         err->code = YYJSON_WRITE_ERROR_INVALID_PARAMETER;
         return NULL;
     }
@@ -10669,7 +10772,7 @@ size_t yyjson_mut_val_write_buf(char *buf, size_t buf_len,
                                 yyjson_write_err *err) {
     if (unlikely(!buf || !buf_len)) {
         if (err) err->code = YYJSON_WRITE_ERROR_INVALID_PARAMETER;
-        if (err) err->msg = "input buf or buf_len is invalid";
+        if (err) err->msg = buf ? MSG_ZERO("buf_len") : MSG_NULL("buf");
         return 0;
     } else {
         mut_write_root(val, 0, flg, &YYJSON_NULL_ALC, buf, &buf_len, err);
@@ -10701,7 +10804,7 @@ bool yyjson_mut_val_write_file(const char *path,
 
     if (!err) err = &tmp_err;
     if (unlikely(!path || !*path)) {
-        err->msg = "input path is invalid";
+        err->msg = path ? MSG_EMPTY("path") : MSG_NULL("path");
         err->code = YYJSON_WRITE_ERROR_INVALID_PARAMETER;
         return false;
     }
@@ -10727,7 +10830,7 @@ bool yyjson_mut_val_write_fp(FILE *fp,
 
     if (!err) err = &tmp_err;
     if (unlikely(!fp)) {
-        err->msg = "input fp is invalid";
+        err->msg = MSG_NULL("fp");
         err->code = YYJSON_WRITE_ERROR_INVALID_PARAMETER;
         return false;
     }
@@ -11317,12 +11420,9 @@ static patch_op patch_op_get(yyjson_val *op) {
     return NULL; \
 } while (false)
 
-#define return_err_copy() \
-    return_err(MEMORY_ALLOCATION, "failed to copy value")
-#define return_err_key(_key) \
-    return_err(MISSING_KEY, "missing key " _key)
-#define return_err_val(_key) \
-    return_err(INVALID_MEMBER, "invalid member " _key)
+#define return_err_copy() return_err(MEMORY_ALLOCATION, "failed to copy value")
+#define return_err_key(_key) return_err(MISSING_KEY, "missing key " _key)
+#define return_err_val(_key) return_err(INVALID_MEMBER, "invalid member " _key)
 
 /* The `add` operation replaces the value if the target location is an
    existing object member, and inserts it otherwise (RFC 6902, 4.1). */
@@ -11334,8 +11434,7 @@ static_inline bool patch_ptr_add(yyjson_mut_val *root,
     memset(&ctx, 0, sizeof(ctx));
     if (yyjson_mut_ptr_getx(root, ptr, len, &ctx, NULL) &&
         yyjson_mut_is_obj(ctx.ctn)) {
-        return yyjson_mut_ptr_replacex(root, ptr, len, val,
-                                       NULL, err) != NULL;
+        return yyjson_mut_ptr_replacex(root, ptr, len, val, NULL, err) != NULL;
     }
     return yyjson_mut_ptr_addx(root, ptr, len, val, doc, false, NULL, err);
 }
@@ -11363,10 +11462,10 @@ yyjson_mut_val *yyjson_patch(yyjson_mut_doc *doc,
     memset(&iter, 0, sizeof(iter));
 
     if (unlikely(!doc || !orig || !patch)) {
-        return_err(INVALID_PARAMETER, "input parameter is NULL");
+        return_err(INVALID_PARAMETER, "parameter is NULL");
     }
     if (unlikely(!yyjson_is_arr(patch))) {
-        return_err(INVALID_PARAMETER, "input patch is not array");
+        return_err(INVALID_PARAMETER, "parameter 'patch' is not an array");
     }
     root = yyjson_val_mut_copy(doc, orig);
     if (unlikely(!root)) return_err_copy();
@@ -11489,10 +11588,10 @@ yyjson_mut_val *yyjson_mut_patch(yyjson_mut_doc *doc,
     memset(&iter, 0, sizeof(iter));
 
     if (unlikely(!doc || !orig || !patch)) {
-        return_err(INVALID_PARAMETER, "input parameter is NULL");
+        return_err(INVALID_PARAMETER, "parameter is NULL");
     }
     if (unlikely(!yyjson_mut_is_arr(patch))) {
-        return_err(INVALID_PARAMETER, "input patch is not array");
+        return_err(INVALID_PARAMETER, "parameter 'patch' is not an array");
     }
     root = yyjson_mut_val_mut_copy(doc, orig);
     if (unlikely(!root)) return_err_copy();
@@ -11734,3 +11833,2385 @@ yyjson_mut_val *yyjson_mut_merge_patch(yyjson_mut_doc *doc,
 }
 
 #endif /* YYJSON_DISABLE_UTILS */
+
+
+
+#if !YYJSON_DISABLE_STREAMING && \
+    (!YYJSON_DISABLE_READER || !YYJSON_DISABLE_WRITER)
+
+/*==============================================================================
+ * MARK: - Streaming Buffer (Private)
+ *============================================================================*/
+
+/* Default I/O window size. */
+#define STREAM_WIN_SIZE_DEF ((usize)16 << 10)
+
+/** Allocate the shared buffer. A pool gives its largest free chunk and stays
+    fixed, otherwise the buffer is `want` bytes and may grow. */
+static u8 *sbuf_alloc(const yyjson_alc *alc, usize want, usize *len,
+                      bool *grow) {
+    usize size = pool_max_size(alc);
+    u8 *p;
+    *grow = !size;
+    if (!size) size = want;
+    p = (u8 *)alc->malloc(alc->ctx, size);
+    if (!p) { *len = 0; return NULL; }
+    *len = size;
+    return p;
+}
+
+/** Grow the shared buffer to `need` bytes and move the stack to its end. */
+static u8 *sbuf_grow(const yyjson_alc *alc, u8 *ptr, usize *len, usize need,
+                     usize stk_used) {
+    usize old = *len;
+    u8 *p;
+    if (need < old || stk_used > old) return NULL;
+    p = (u8 *)alc->realloc(alc->ctx, ptr, old, need);
+    if (!p) return NULL;
+    if (stk_used) memmove(p + need - stk_used, p + old - stk_used, stk_used);
+    *len = need;
+    return p;
+}
+
+#endif /* !YYJSON_DISABLE_STREAMING && (!READER || !WRITER) */
+
+
+
+#if !YYJSON_DISABLE_STREAMING && !YYJSON_DISABLE_READER
+
+/*==============================================================================
+ * MARK: - Streaming Reader (Private)
+ *============================================================================*/
+
+/*
+ Data layout:
+
+   hdr        cur            end                  buf_end
+   [ consumed | unread input | pad | free | stack ]
+                                            <--
+
+ Buffered input and the stack share one buffer (`hdr == buf`).
+ The `YYJSON_PADDING_SIZE` zero bytes after `end` allow reads near the input
+ boundary. Each open container stores its closing bracket (`]` or `}`) at
+ `buf_end[-depth]`. At document level, `depth` and `ctn` are zero.
+
+ Refill compacts the active view (if any) and unread input to `hdr`.
+ In-situ input stays in the caller's buffer (`hdr != buf`), and the
+ allocated buffer holds only the stack.
+ */
+
+#define return_err(_code, _msg) do { \
+    (void)sr_set_err_at(sr, YYJSON_READ_ERROR_##_code, _msg, \
+                        yyjson_sr_get_pos(sr)); \
+    return false; \
+} while (false)
+
+#define return_err_val(_code, _msg, _val) do { \
+    (void)sr_set_err_at(sr, YYJSON_READ_ERROR_##_code, _msg, \
+                        yyjson_sr_get_pos(sr)); \
+    return (_val); \
+} while (false)
+
+static_inline bool sr_failed(const yyjson_sr *sr) {
+    return sr->state == YYJSON_SR_STATE_FAIL;
+}
+
+/** Set the first error, clear `ctn` and return false. */
+static bool sr_set_err_at(yyjson_sr *sr, yyjson_read_code code,
+                          const char *msg, u64 pos) {
+    static const u8 empty[YYJSON_PADDING_SIZE] = { 0 };
+    if (sr_failed(sr)) return false;
+    sr->state = YYJSON_SR_STATE_FAIL;
+    sr->ctn = 0;
+
+    /* some read functions check `*sr->cur` before checking the state */
+    sr->hdr = constcast(u8 *)empty;
+    sr->cur = constcast(u8 *)empty;
+    sr->end = constcast(u8 *)empty;
+    sr->ofs = pos;
+    sr->err.code = code;
+    sr->err.msg = msg;
+    sr->err.pos = (usize)yyjson_min(pos, (u64)USIZE_MAX);
+    return false;
+}
+
+static bool sr_no_val(yyjson_sr *sr) {
+    return_err(INVALID_PARAMETER, "no current value");
+}
+
+static_inline bool sr_skip_unread(yyjson_sr *sr) {
+    return !yyjson_impl_sr_has_val(sr) || yyjson_sr_skip_val(sr);
+}
+
+/** Update the cached depth limit for the current buffer. */
+static void sr_sync_cap(yyjson_sr *sr) {
+    const u8 *floor = sr->hdr == sr->buf ?
+                      sr->end + YYJSON_PADDING_SIZE : sr->buf;
+    usize bytes = (usize)(sr->buf_end - floor);
+    sr->cap = yyjson_min(bytes, sr->max_depth);
+}
+
+/** Free bytes between unread input and the stack/padding. */
+static usize sr_io_room(const yyjson_sr *sr) {
+    usize gap = (usize)(sr->buf_end - sr->end);
+    usize need = sr->depth + YYJSON_PADDING_SIZE;
+    return gap > need ? gap - need : 0;
+}
+
+/** Move the active view (if any) and unread input to `hdr`. */
+static void sr_compact(yyjson_sr *sr, yyjson_sv *keep) {
+    usize len = keep ? keep->len : 0;
+    usize spent = (usize)(sr->cur - sr->hdr) - len;
+    usize tail = (usize)(sr->end - sr->cur);
+    if (spent) {
+        if (len && keep->ptr != (const char *)sr->hdr) {
+            memmove(sr->hdr, keep->ptr, len);
+        }
+        if (tail) memmove(sr->hdr + len, sr->cur, tail);
+        sr->ofs += (u64)spent;
+        sr->cur = sr->hdr + len;
+        sr->end = sr->cur + tail;
+        memset(constcast(u8 *)sr->end, 0, YYJSON_PADDING_SIZE);
+    }
+    if (keep) keep->ptr = (const char *)sr->hdr;
+}
+
+/** Grow the buffer, keeping unread input, an optional view and the stack. */
+static bool sr_grow(yyjson_sr *sr, yyjson_sv *keep) {
+    bool shared = sr->hdr == sr->buf;
+    usize size = (usize)(sr->buf_end - sr->buf);
+    usize cur_off = shared ? (usize)(sr->cur - sr->hdr) : 0;
+    usize end_off = shared ? (usize)(sr->end - sr->hdr) : 0;
+    u8 *buf;
+    if (!sr->grow || size > USIZE_MAX / 2) return false;
+    buf = sbuf_grow(&sr->alc, sr->buf, &size, size * 2, sr->depth);
+    if (!buf) return false;
+    sr->buf = buf;
+    sr->buf_end = buf + size;
+    if (shared) {
+        sr->hdr = buf;
+        sr->cur = buf + cur_off;
+        sr->end = buf + end_off;
+        if (keep) keep->ptr = (const char *)buf;
+    }
+    sr_sync_cap(sr);
+    return true;
+}
+
+/** Make room for one more container. */
+static bool sr_reserve(yyjson_sr *sr) {
+    if (sr->hdr == sr->buf) {
+        usize size = (usize)(sr->buf_end - sr->buf);
+        /* keep room for input and avoid moving a large unread tail */
+        if (sr->depth > YYJSON_SR_POOL_SIZE_MIN &&
+            (sr->depth >= size / 2 || sr->cur - sr->hdr < sr->end - sr->cur) &&
+            sr_grow(sr, NULL)) return true;
+        sr_compact(sr, NULL);
+    }
+    sr_sync_cap(sr);
+    return sr->depth < sr->cap || sr_grow(sr, NULL);
+}
+
+/** Refill while keeping an optional view. Returns false on EOF or error. */
+static_noinline bool sr_refill(yyjson_sr *sr, yyjson_sv *keep) {
+    usize room, want, got;
+    usize reserve = YYJSON_SR_POOL_SIZE_MIN;
+    u8 probe;
+    if (unlikely(sr_failed(sr) || sr->eof)) return false;
+    room = sr_io_room(sr);
+    if (sr->cur != sr->hdr || !room) {
+        sr_compact(sr, keep);
+        room = sr_io_room(sr);
+        if (!room && sr_grow(sr, keep)) room = sr_io_room(sr);
+    }
+    /* leave room for new containers to avoid moving the input again,
+       unless space is low and we need to keep the current value */
+    want = room;
+    if (!keep || room > 2 * reserve) {
+        want -= yyjson_min(room / 2, reserve);
+    }
+    want = yyjson_min(want, sr->win_size);
+    want = yyjson_max(want, 1); /* probe for EOF if full */
+    if (sr->read) {
+        got = sr->read(sr->ctx, room ? constcast(u8 *)sr->end : &probe, want);
+        if (got > want) {
+            u64 pos = sr->ofs + (u64)(sr->end - sr->hdr);
+            return sr_set_err_at(sr, YYJSON_READ_ERROR_STREAMING_IO,
+                                 MSG_READ, pos);
+        }
+    } else {
+        got = (usize)(sr->in_end - sr->in_cur);
+        got = yyjson_min(got, want);
+        if (room) memcpy(constcast(u8 *)sr->end, sr->in_cur, got);
+        sr->in_cur += got;
+        /* all memory input has been copied */
+        if (sr->in_cur == sr->in_end) sr->eof = true;
+    }
+    if (!got) sr->eof = true;
+    if (!room && got) {
+        if (sr->grow) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+        return_err(BUFFER_LIMIT, MSG_BUF_LIMIT);
+    }
+    sr->end += got;
+    memset(constcast(u8 *)sr->end, 0, YYJSON_PADDING_SIZE);
+    sr_sync_cap(sr);
+    /* grow the stack when the next container begins */
+    if (sr->grow && sr->depth > reserve &&
+        sr->depth >= (usize)(sr->buf_end - sr->buf) / 2) {
+        sr->cap = sr->depth;
+    }
+    return got > 0;
+}
+
+/** Skip whitespace, keeping an optional view across refills. */
+static_inline bool sr_skip_space(yyjson_sr *sr, yyjson_sv *keep) {
+    while (true) {
+        sr->cur = yyjson_impl_sr_skip_space(sr->cur);
+        if (likely(sr->cur < sr->end)) return true;
+        if (unlikely(!sr_refill(sr, keep))) return false;
+    }
+}
+
+static void sr_init(yyjson_sr *sr, const yyjson_sr_opts *opts,
+                    const yyjson_alc *alc_ptr) {
+    yyjson_alc alc = alc_ptr ? *alc_ptr : YYJSON_DEFAULT_ALC;
+    memset(sr, 0, sizeof(*sr));
+    sr->alc = alc;
+    sr->flg = opts ? opts->flg : 0;
+    sr->state = YYJSON_SR_STATE_ROOT;
+    sr->max_depth = opts && opts->max_depth ? opts->max_depth : USIZE_MAX;
+#if YYJSON_READER_DEPTH_LIMIT
+    if (sr->max_depth > (usize)YYJSON_READER_DEPTH_LIMIT)
+        sr->max_depth = (usize)YYJSON_READER_DEPTH_LIMIT;
+#endif
+    sr->max_val_len = opts && opts->max_val_len ? opts->max_val_len : USIZE_MAX;
+    sr->win_size = opts && opts->win_size ?
+                   opts->win_size : STREAM_WIN_SIZE_DEF;
+}
+
+/** Allocate the input buffer and stack, or just the stack for in-situ. */
+static bool sr_alloc(yyjson_sr *sr, bool stk_only, usize max_win) {
+    usize want = YYJSON_SR_POOL_SIZE_MIN, size;
+    u8 *p;
+    if (!stk_only) {
+        if (sr->win_size > USIZE_MAX - want - YYJSON_PADDING_SIZE) {
+            return_err(INVALID_PARAMETER, MSG_LARGE("win_size"));
+        }
+        want += yyjson_min(sr->win_size, max_win) + YYJSON_PADDING_SIZE;
+    }
+    p = sbuf_alloc(&sr->alc, want, &size, &sr->grow);
+    if (!p) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+    sr->buf = p;
+    sr->buf_end = p + size;
+    if (stk_only) {
+        sr_sync_cap(sr);
+        return true;
+    }
+    if (size <= YYJSON_PADDING_SIZE + 1) {
+        sr->alc.free(sr->alc.ctx, p);
+        sr->buf = NULL;
+        sr->buf_end = NULL;
+        return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+    }
+    sr->hdr = p;
+    sr->cur = p;
+    sr->end = p;
+    memset(p, 0, YYJSON_PADDING_SIZE);
+    sr_sync_cap(sr);
+    return true;
+}
+
+static_inline u64 sr_pos_at(const yyjson_sr *sr, const u8 *p) {
+    return sr->ofs + (u64)(p - sr->hdr);
+}
+
+static_inline bool sr_check_len(yyjson_sr *sr, usize len, u64 pos) {
+    if (unlikely(len > sr->max_val_len)) {
+        return sr_set_err_at(sr, YYJSON_READ_ERROR_VALUE_LENGTH,
+                             MSG_VAL_LEN, pos);
+    }
+    return true;
+}
+
+#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
+static usize sr_file_read(void *ctx, void *dst, usize cap) {
+    usize got = fread_safe(dst, cap, (FILE *)ctx);
+    if (got < cap && ferror((FILE *)ctx)) return USIZE_MAX;
+    return got;
+}
+#endif /* !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE */
+
+
+
+/** Skip string bytes until [`"`, `\`, ctrl, NUL]. */
+static_inline const u8 *sr_skip_str(const u8 *cur) {
+    while (true) {
+        usize w = word_load(cur);
+        if (yyjson_impl_word_has_esc(w)) break;
+        cur += sizeof(usize);
+    }
+    while (!yyjson_impl_sr_char_is(*cur, STR)) cur++;
+    return cur;
+}
+
+/** Scan a string up to a quote, escape, control or invalid UTF-8 byte. */
+const u8 *yyjson_impl_sr_scan_str_utf8(const u8 *src) {
+#if YYJSON_DISABLE_UTF8_VALIDATION
+    return sr_skip_str(src);
+#else
+    const u8 *cur = src;
+    while (true) {
+        const u8 *pos;
+        while (true) {
+            usize w = word_load(cur);
+            if (word_has_str_esc(w)) break;
+            cur += sizeof(usize);
+        }
+        while (yyjson_impl_sr_char_is(*cur, ASCII)) cur++;
+        if (yyjson_impl_sr_char_is(*cur, STR)) return cur;
+        pos = cur;
+        cur = skip_utf8_seq(cur);
+        if (pos == cur) return cur;
+    }
+#endif
+}
+
+/** Returns whether a partial `\u` escape (`len` in 2..11) needs more input.
+    Invalid escapes return false and are handled by `read_uni_esc()`. */
+static_noinline bool sr_uni_needs_more(const u8 *src, usize len) {
+    usize i;
+    if (len >= 6) {
+        u16 hi;
+        if (!hex_load_4(src + 2, &hi) || (hi & 0xFC00) != 0xD800) return false;
+        src += 6;
+        len -= 6;
+        if (len > 0 && src[0] != '\\') return false;
+        if (len > 1 && src[1] != 'u') return false;
+    }
+    for (i = 2; i < len; i++) {
+        if (!char_is_hex(src[i])) return false;
+    }
+    return true;
+}
+
+static_noinline yyjson_sv sr_read_str_slow(yyjson_sr *sr, const u8 *prefix_end);
+
+/** Read a string at the cursor.
+    Callers already check reader state; zero padding stops the scan at end. */
+static_inline yyjson_sv sr_scan_str(yyjson_sr *sr) {
+    const u8 *start = sr->cur;
+    const u8 *cur;
+    yyjson_sv sv;
+    if (unlikely(*start != '"')) return sr_read_str_slow(sr, NULL);
+    cur = yyjson_impl_sr_scan_str_fast(start + 1, true);
+    if (unlikely(*cur != '"' || (usize)(cur - start - 1) > sr->max_val_len)) {
+        return sr_read_str_slow(sr, cur);
+    }
+    *constcast(u8 *)cur = '\0';
+    sv.ptr = (const char *)(start + 1);
+    sv.len = (usize)(cur - start - 1);
+    sr->cur = cur + 1;
+    sr->state = YYJSON_SR_STATE_DONE;
+    return sv;
+}
+
+/** Read the next key and leave the cursor at its value. */
+static_inline bool sr_obj_next(yyjson_sr *sr, yyjson_sv *key) {
+    const u8 *p;
+    yyjson_sv k;
+    if (sr_failed(sr)) return false;
+    if (!sr_skip_space(sr, NULL)) {
+        return_err(UNEXPECTED_END, MSG_OBJ_OPEN);
+    }
+    if (*sr->cur == '}') return false;
+    if (sr->state == YYJSON_SR_STATE_DONE) {
+        if (*sr->cur != ',') {
+            return_err(UNEXPECTED_CHARACTER, MSG_OBJ_END);
+        }
+        sr->cur++;
+        if (!sr_skip_space(sr, NULL)) {
+            return_err(UNEXPECTED_END, MSG_OBJ_OPEN);
+        }
+        if (*sr->cur == '}') {
+            return_err(UNEXPECTED_CHARACTER, MSG_COMMA);
+        }
+    }
+    if (*sr->cur != '"') {
+        return_err(UNEXPECTED_CHARACTER, MSG_OBJ_KEY);
+    }
+    k = sr_scan_str(sr);
+    if (sr_failed(sr)) return false;
+    /* empty keys use static "" to avoid dangling across refill */
+    if (!k.len) k.ptr = "";
+    /* keep the terminator along with a nonempty key */
+    if (k.len) k.len++;
+    if (!sr_skip_space(sr, k.len ? &k : NULL)) {
+        return_err(UNEXPECTED_END, MSG_NOT_END);
+    }
+    p = sr->cur;
+    if (*p != ':') {
+        return_err(UNEXPECTED_CHARACTER, MSG_OBJ_SEP);
+    }
+    sr->cur = p + 1;
+    if (!sr_skip_space(sr, k.len ? &k : NULL)) {
+        return_err(UNEXPECTED_END, MSG_NOT_END);
+    }
+    if (k.len) k.len--;
+    if (!yyjson_impl_sr_char_is(*sr->cur, VAL)) {
+        return_err(UNEXPECTED_CHARACTER, MSG_CHAR);
+    }
+    *key = k;
+    sr->state = YYJSON_SR_STATE_VAL;
+    return true;
+}
+
+/** Check the cursor is inside an object and skip an unread value. */
+static_inline bool sr_obj_ready(yyjson_sr *sr) {
+    if (!sr->depth || sr->ctn != '}') {
+        return_err(INVALID_PARAMETER, MSG_NOT_OBJ);
+    }
+    return sr_skip_unread(sr);
+}
+
+/** Find `key` among the next members. */
+static bool sr_obj_find(yyjson_sr *sr, const char *key, usize key_len) {
+    while (true) {
+        yyjson_sv found;
+        if (!sr_obj_next(sr, &found)) return false;
+        if (found.len == key_len &&
+            memcmp(found.ptr, key, key_len) == 0) return true;
+        if (!yyjson_sr_skip_val(sr)) return false;
+        sr->state = YYJSON_SR_STATE_DONE;
+    }
+}
+
+
+
+/*==============================================================================
+ * MARK: - Streaming Reader (Public)
+ *============================================================================*/
+
+bool yyjson_sr_init_mem(yyjson_sr *sr, char *src, usize len,
+                        const yyjson_sr_opts *opts, const yyjson_alc *alc) {
+    if (!sr) return false;
+    sr_init(sr, opts, alc);
+    if (!src) return_err(INVALID_PARAMETER, MSG_NULL("src"));
+    if (unlikely(len >= USIZE_MAX - YYJSON_PADDING_SIZE)) {
+        return_err(INVALID_PARAMETER, MSG_LARGE("len"));
+    }
+    if (sr->flg & YYJSON_READ_INSITU) {
+        if (!sr_alloc(sr, true, 0)) return false;
+        memset(src + len, 0, YYJSON_PADDING_SIZE);
+        sr->eof = true;
+        sr->hdr = (u8 *)src;
+        sr->cur = (u8 *)src;
+        sr->end = (u8 *)src + len;
+        sr_sync_cap(sr);
+    } else {
+        if (!sr_alloc(sr, false, len)) return false;
+        sr->in_cur = (const u8 *)src;
+        sr->in_end = (const u8 *)src + len;
+    }
+    return true;
+}
+
+bool yyjson_sr_init_cb(yyjson_sr *sr, yyjson_sr_read_cb read, void *ctx,
+                       const yyjson_sr_opts *opts, const yyjson_alc *alc) {
+    if (!sr) return false;
+    sr_init(sr, opts, alc);
+    if (!read) return_err(INVALID_PARAMETER, MSG_NULL("read"));
+    if (!sr_alloc(sr, false, USIZE_MAX)) return false;
+    sr->read = read;
+    sr->ctx = ctx;
+    return true;
+}
+
+#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
+bool yyjson_sr_init_fp(yyjson_sr *sr, FILE *fp, const yyjson_sr_opts *opts,
+                       const yyjson_alc *alc) {
+    if (!sr) return false;
+    if (!fp) {
+        sr_init(sr, opts, alc);
+        return_err(INVALID_PARAMETER, MSG_NULL("fp"));
+    }
+    return yyjson_sr_init_cb(sr, sr_file_read, fp, opts, alc);
+}
+#endif /* !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE */
+
+
+
+void yyjson_sr_free(yyjson_sr *sr) {
+    if (!sr || !sr->buf) return;
+    sr->alc.free(sr->alc.ctx, sr->buf);
+    sr->buf = NULL;
+    sr->buf_end = NULL;
+    sr_set_err_at(sr, YYJSON_READ_ERROR_INVALID_PARAMETER,
+                  "reader has been freed", sr->ofs);
+}
+
+yyjson_read_code yyjson_sr_get_err(const yyjson_sr *sr, yyjson_read_err *err) {
+    if (likely(sr)) {
+        if (err) *err = sr->err;
+        return sr_failed(sr) ? sr->err.code : YYJSON_READ_SUCCESS;
+    }
+    if (err) {
+        err->code = YYJSON_READ_ERROR_INVALID_PARAMETER;
+        err->msg = MSG_NULL("sr");
+        err->pos = 0;
+    }
+    return YYJSON_READ_ERROR_INVALID_PARAMETER;
+}
+
+/* MSVC also vectorizes the 32-byte container/quote scans on x64. */
+#define SR_HAS_AUTOVEC (YYJSON_HAS_AUTOVEC || \
+                        (YYJSON_IS_REAL_MSVC && YYJSON_ARCH_X64))
+
+/** Scan 32 bytes for quotes, brackets and backslashes (treats `|` as `\`).
+    If none of `[`, `]`, `{`, `}`, `\`, `|` appear, update `in_str` and
+    return false. Otherwise fill `hits` and `qs` (low bit set on match). */
+static_inline bool sr_scan_block(const u8 *cur, usize *in_str,
+                                 u8 *hits, u8 *qs) {
+    usize i;
+#if SR_HAS_AUTOVEC
+    static const u8 zero[32] = { 0 };
+    u8 hit = 0, parity = 0;
+    /* Clang vectorizes OR/XOR; GCC/MSVC use sum, and newer ones fold memcmp */
+    bool use_sum = !YYJSON_IS_CLANG;
+    bool use_memcmp = (YYJSON_IS_REAL_GCC && yyjson_gcc_available(13, 0, 0)) ||
+                      (YYJSON_IS_REAL_MSVC && YYJSON_MSC_VER >= 1950);
+    /* unroll to keep `hits`/`qs` in registers at -O2 */
+#if YYJSON_IS_REAL_GCC && yyjson_gcc_available(12, 0, 0)
+#   pragma GCC unroll 2
+#endif
+    for (i = 0; i < 32; i++) {
+        u8 c = cur[i];
+        /* fold `{`/`}`/`|` onto `[`/`]`/`\`, then shift them to 125..127 */
+        u8 b = (u8)((i8)((c & 0xDF) + 0x22) > 124);
+        u8 q = (u8)(c == '"');
+        hits[i] = (u8)-b;
+        qs[i] = (u8)-q;
+        if (use_sum) {
+            /* sum of 0xFF (-1): zero means none, low bit gives parity */
+            hit += hits[i];
+            parity += qs[i];
+        } else {
+            hit |= b;
+            parity ^= q;
+        }
+    }
+    if (use_memcmp ? !memcmp(hits, zero, sizeof(zero)) : !hit) {
+        *in_str ^= parity & 1;
+        return false;
+    }
+    return true;
+#else
+    /* fallback for non-autovec targets */
+    usize any = 0, odd = 0;
+    for (i = 0; i < 32; i += sizeof(usize)) {
+        usize w = word_load(cur + i);
+        usize ascii = WORD_80 & ~w;
+        usize v = w & WORD_REP(0x5F);
+        usize x = (w ^ WORD_REP('"')) & ~WORD_80;
+        usize q = (WORD_80 - x) & ascii;
+        usize b = (v + WORD_REP(0x25)) & ~(v + WORD_REP(0x22)) & ascii;
+        word_store(hits + i, b >> 7);
+        word_store(qs + i, q >> 7);
+        any |= b;
+        odd ^= q;
+    }
+    if (!any) {
+        *in_str ^= (((odd >> 7) * WORD_01) >> (sizeof(usize) * 8 - 8)) & 1;
+        return false;
+    }
+    return true;
+#endif
+}
+
+/** Skip to the next quote. No decoding or validation is needed here. */
+static_inline const u8 *sr_find_quote(const u8 *cur, const u8 *end) {
+#if SR_HAS_AUTOVEC
+    usize step = sizeof(usize) * 4;
+    while ((usize)(end - cur) >= step) {
+        usize i;
+        u8 hit = 0;
+        /* 0xFF mask vectorizes cleanly on GCC and MSVC */
+        for (i = 0; i < step; i++) hit |= (u8)-(cur[i] == '"');
+        if (hit) break;
+        cur += step;
+    }
+#elif !YYJSON_FREESTANDING
+    /* on 32-bit targets, memchr is usually faster than a 4-byte word loop */
+    if (sizeof(usize) == 4) {
+        const u8 *q = (const u8 *)memchr(cur, '"', (usize)(end - cur));
+        return q ? q : end;
+    }
+#endif
+    /* the last load may include zero padding, which never matches */
+    while (true) {
+        usize w = word_load_le(cur) ^ WORD_REP('"');
+        usize m = (w - WORD_01) & ~w & WORD_80;
+        if (m) return cur + (u64_tz_bits(m) >> 3);
+        if ((usize)(end - cur) <= sizeof(usize)) return end;
+        cur += sizeof(usize);
+    }
+}
+
+/** Skip a string in the current window.
+    Returns the byte after the closing quote, or NULL if truncated.
+    Only backslashes before a quote or window end matter. */
+const u8 *yyjson_impl_sr_skip_str_win(yyjson_sr *sr, const u8 *cur) {
+    const u8 *end = sr->end;
+    while (true) {
+        const u8 *q = sr_find_quote(cur, end);
+        const u8 *p = q;
+        /* avoid vectorizing a backward scan that usually runs 0 times */
+#if YYJSON_IS_REAL_GCC && yyjson_gcc_available(14, 0, 0)
+#   pragma GCC novector
+#endif
+        while (p > cur && p[-1] == '\\') p--;
+        if (unlikely(q == end)) {
+            sr->skip = ((q - p) & 1) ? YYJSON_SR_SKIP_ESC : YYJSON_SR_SKIP_STR;
+            return NULL;
+        }
+        if (likely(!((q - p) & 1))) return q + 1;
+        cur = q + 1;
+    }
+}
+
+typedef struct sr_skip_stop {
+    const u8 *cur;
+    u64 nest;
+    u8 state; /* YYJSON_SR_SKIP_* */
+} sr_skip_stop;
+
+/** Scan 32-byte blocks starting outside a string until `nest` reaches 0, an
+    escaped string starts, or fewer than 32 bytes remain. Kept as a leaf
+    function so the vector loop avoids register spills and alias checks. */
+static_noinline const u8 *sr_skip_ctn_blocks(const u8 *cur, const u8 *end,
+                                             u64 nest, sr_skip_stop *out) {
+    usize in_str = 0;
+
+    while ((usize)(end - cur) >= 32) {
+        u8 hits[32], qs[32];
+        usize i;
+        if (!sr_scan_block(cur, &in_str, hits, qs)) {
+            cur += 32;
+            continue;
+        }
+
+        /* multiply by WORD_01 to count quotes per byte (low bit = parity);
+           unroll to keep `hits`/`qs` in registers at -O2 */
+#if YYJSON_IS_REAL_GCC && yyjson_gcc_available(12, 0, 0)
+#   pragma GCC unroll 4
+#endif
+        for (i = 0; i < 32; i += sizeof(usize)) {
+            usize m = word_load_le(hits + i) & WORD_01;
+            usize q = word_load_le(qs + i) & WORD_01;
+            usize s = q * WORD_01;
+            while (m) {
+                u32 bit = u64_tz_bits(m);
+                usize off = i + (bit >> 3);
+                u8 c = cur[off];
+                m &= m - 1;
+                if (((s >> bit) ^ in_str) & 1) {
+                    if (unlikely(c == '\\')) {
+                        out->cur = cur + off + 1;
+                        out->nest = nest;
+                        out->state = YYJSON_SR_SKIP_ESC;
+                        return NULL;
+                    }
+                } else if (c & 1) {
+                    /* only brackets are odd; bit 1 distinguishes open/close */
+                    nest = nest + (u64)(c & 2) - 1;
+                    if (!nest) return cur + off + 1;
+                }
+            }
+            in_str ^= (s >> (sizeof(usize) * 8 - 8)) & 1;
+        }
+        cur += 32;
+    }
+    out->cur = cur;
+    out->nest = nest;
+    out->state = in_str ? YYJSON_SR_SKIP_STR : YYJSON_SR_SKIP_CTN;
+    return NULL;
+}
+
+/** Skip a container after its opening bracket.
+    `nest` is the open container count (>= 1); `]` and `}` both decrement
+    it without matching the opener. Returns the byte after the closing
+    bracket, or NULL if the window ends first. */
+const u8 *yyjson_impl_sr_skip_ctn_win(yyjson_sr *sr, const u8 *cur, u64 nest) {
+    const u8 *end = sr->end;
+
+    if (likely(cur < end && (*cur == ']' || *cur == '}'))) {
+        cur++;
+        if (--nest == 0) return cur;
+    }
+
+    while (cur < end) {
+        if ((usize)(end - cur) >= 32) {
+            sr_skip_stop stop;
+            const u8 *res = sr_skip_ctn_blocks(cur, end, nest, &stop);
+            if (res) return res;
+            cur = stop.cur;
+            nest = stop.nest;
+            if (stop.state == YYJSON_SR_SKIP_CTN) continue;
+            if (stop.state == YYJSON_SR_SKIP_ESC) {
+                if (cur == end) {
+                    sr->skip = YYJSON_SR_SKIP_ESC;
+                    sr->skip_depth = nest;
+                    return NULL;
+                }
+                cur++;
+            }
+        } else {
+            u8 c = *cur++;
+            if (c != '"') {
+                c &= 0xDF;
+                if (c == '[' || c == ']') {
+                    nest = nest + (u64)(c & 2) - 1;
+                    if (!nest) return cur;
+                }
+                continue;
+            }
+        }
+        /* both paths above leave the cursor inside an unclosed string */
+        cur = yyjson_impl_sr_skip_str_win(sr, cur);
+        if (!cur) {
+            sr->skip_depth = nest;
+            return NULL;
+        }
+    }
+    sr->skip_depth = nest;
+    sr->skip = YYJSON_SR_SKIP_CTN;
+    return NULL;
+}
+
+/** Scan an unquoted root up to a delimiter or the start of the next root. */
+const u8 *yyjson_impl_sr_skip_root_atom(yyjson_sr *sr, const u8 *cur) {
+    bool num = sr->skip != YYJSON_SR_SKIP_LIT;
+    bool exp = sr->skip == YYJSON_SR_SKIP_EXP;
+    while (cur < sr->end) {
+        u8 c = *cur;
+        u8 cls = yyjson_impl_sr_char_table[c];
+        if (cls & YYJSON_SR_CHAR_DELIM) return cur;
+        if ((cls & YYJSON_TYPE_MASK) &&
+            !(num && (char_is_digit(c) || (exp && c == '-')))) return cur;
+        exp = char_is_exp(c);
+        cur++;
+    }
+    if (num) sr->skip = exp ? YYJSON_SR_SKIP_EXP : YYJSON_SR_SKIP_NUM;
+    return NULL;
+}
+
+/** Resume a skip with the current window exhausted and skip fields set.
+    Ordinary skips discard input; raw reads preserve it through `val`. */
+bool yyjson_impl_sr_skip_more(yyjson_sr *sr, yyjson_sv *val) {
+    while (true) {
+        const u8 *cur, *next;
+        sr->cur = sr->end;
+        if (val) {
+            val->len = (usize)((const char *)sr->cur - val->ptr);
+            if (!sr_check_len(sr, val->len, yyjson_sr_get_pos(sr) - val->len)) {
+                return false;
+            }
+        }
+        if (!sr_refill(sr, val)) {
+            if (sr_failed(sr)) return false;
+            if (sr->skip >= YYJSON_SR_SKIP_RAW) return true;
+            return_err(UNEXPECTED_END, sr->skip != YYJSON_SR_SKIP_CTN ?
+                       MSG_STR_END : MSG_CTN_OPEN);
+        }
+        cur = sr->cur;
+        if (sr->skip == YYJSON_SR_SKIP_RAW) {
+            next = cur;
+            while (!yyjson_impl_sr_char_is(*next, DELIM)) next++;
+            if (next < sr->end) {
+                sr->cur = next;
+                return true;
+            }
+        } else if (sr->skip > YYJSON_SR_SKIP_RAW) {
+            next = yyjson_impl_sr_skip_root_atom(sr, cur);
+            if (next) {
+                sr->cur = next;
+                return true;
+            }
+        } else {
+            if (sr->skip != YYJSON_SR_SKIP_CTN) {
+                if (sr->skip == YYJSON_SR_SKIP_ESC) {
+                    cur++;
+                }
+                next = yyjson_impl_sr_skip_str_win(sr, cur);
+                if (!next) continue;
+                if (!sr->skip_depth) {
+                    sr->cur = next;
+                    return true;
+                }
+                cur = next;
+            }
+            next = yyjson_impl_sr_skip_ctn_win(sr, cur, sr->skip_depth);
+            if (next) {
+                sr->cur = next;
+                return true;
+            }
+        }
+    }
+}
+
+bool yyjson_impl_sr_skip_val_slow(yyjson_sr *sr) {
+    if (sr_failed(sr)) return false;
+    if (!yyjson_impl_sr_has_val(sr)) return sr_no_val(sr);
+    if (!sr_skip_space(sr, NULL)) return_err(UNEXPECTED_END, MSG_NOT_END);
+    if (!yyjson_impl_sr_char_is(*sr->cur, VAL)) {
+        return_err(UNEXPECTED_CHARACTER, MSG_CHAR);
+    }
+    return yyjson_impl_sr_skip_from(sr);
+}
+
+yyjson_type yyjson_impl_sr_peek_type_slow(yyjson_sr *sr) {
+    if (!sr_skip_space(sr, NULL)) return YYJSON_TYPE_NONE;
+    return (yyjson_type)(yyjson_impl_sr_char_table[*sr->cur] &
+                         YYJSON_TYPE_MASK);
+}
+
+bool yyjson_impl_sr_ctn_begin_slow(yyjson_sr *sr, u8 open) {
+    if (sr_failed(sr)) return false;
+    if (!yyjson_impl_sr_has_val(sr)) return sr_no_val(sr);
+    if (!sr_skip_space(sr, NULL)) return_err(UNEXPECTED_END, MSG_NOT_END);
+    if (*sr->cur != open) {
+        return_err(UNEXPECTED_CHARACTER, open == '[' ?
+                   MSG_EXPECT("'['") : MSG_EXPECT("'{'"));
+    }
+    if (sr->depth >= sr->max_depth) return_err(DEPTH, MSG_DEPTH);
+    if (sr->depth >= sr->cap) {
+        if (!sr_reserve(sr)) {
+            if (sr->grow) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+            return_err(BUFFER_LIMIT, MSG_BUF_LIMIT);
+        }
+    }
+    sr->cur++;
+    sr->ctn = (u8)(open + 2); /* `[` -> `]`, `{` -> `}` */
+    *(sr->buf_end - ++sr->depth) = sr->ctn;
+    sr->state = YYJSON_SR_STATE_NONE;
+    return true;
+}
+
+bool yyjson_impl_sr_arr_next_slow(yyjson_sr *sr) {
+    u8 c;
+    if (sr_failed(sr)) return false;
+    if (!sr->depth || sr->ctn != ']') {
+        return_err(INVALID_PARAMETER, MSG_NOT_ARR);
+    }
+    if (sr->state == YYJSON_SR_STATE_VAL) {
+        return yyjson_impl_sr_skip_from(sr) && yyjson_sr_arr_next(sr);
+    }
+    if (!sr_skip_space(sr, NULL)) {
+        return_err(UNEXPECTED_END, MSG_ARR_OPEN);
+    }
+    c = *sr->cur;
+    if (sr->state == YYJSON_SR_STATE_DONE) {
+        if (c == ']') return false;
+        if (c != ',') return_err(UNEXPECTED_CHARACTER, MSG_ARR_END);
+        sr->cur++;
+        if (!sr_skip_space(sr, NULL)) {
+            return_err(UNEXPECTED_END, MSG_ARR_OPEN);
+        }
+        c = *sr->cur;
+        if (c == ']') return_err(UNEXPECTED_CHARACTER, MSG_COMMA);
+    } else if (c == ']') {
+        return false;
+    }
+    if (!yyjson_impl_sr_char_is(c, VAL)) {
+        return_err(UNEXPECTED_CHARACTER, MSG_CHAR);
+    }
+    sr->state = YYJSON_SR_STATE_VAL;
+    return true;
+}
+
+bool yyjson_impl_sr_ctn_end_slow(yyjson_sr *sr, u8 close) {
+    const u8 *next;
+    if (unlikely(sr_failed(sr))) return false;
+    if (unlikely(!sr->depth || sr->ctn != close)) {
+        return_err(INVALID_PARAMETER, close == ']' ? MSG_NOT_ARR : MSG_NOT_OBJ);
+    }
+    next = yyjson_impl_sr_skip_ctn_win(sr, sr->cur, 1);
+    if (likely(next)) {
+        sr->cur = next;
+    } else {
+        sr->cur = sr->end;
+        if (unlikely(!yyjson_impl_sr_skip_more(sr, NULL))) return false;
+    }
+    if (unlikely(sr->cur[-1] != close)) {
+        const char *msg = close == ']' ? MSG_EXPECT("']'") : MSG_EXPECT("'}'");
+        return sr_set_err_at(sr, YYJSON_READ_ERROR_UNEXPECTED_CHARACTER,
+                             msg, yyjson_sr_get_pos(sr) - 1);
+    }
+    sr->depth--;
+    sr->ctn = sr->depth ? *(sr->buf_end - sr->depth) : 0;
+    sr->state = YYJSON_SR_STATE_DONE;
+    return true;
+}
+
+bool yyjson_impl_sr_obj_next_slow(yyjson_sr *sr, yyjson_sv *key) {
+    if (unlikely(!sr || sr_failed(sr))) return false;
+    if (unlikely(!key)) return_err(INVALID_PARAMETER, MSG_NULL("key"));
+    if (sr->state == YYJSON_SR_STATE_VAL && sr->ctn == '}') {
+        return yyjson_impl_sr_skip_from(sr) && yyjson_sr_obj_next(sr, key);
+    }
+    return sr_obj_ready(sr) && sr_obj_next(sr, key);
+}
+
+bool yyjson_impl_sr_obj_findn_slow(yyjson_sr *sr,
+                                   const char *key, usize key_len) {
+    if (unlikely(sr_failed(sr))) return false;
+    if (unlikely(!key)) return_err(INVALID_PARAMETER, MSG_NULL("key"));
+    return sr_obj_ready(sr) && sr_obj_find(sr, key, key_len);
+}
+
+/** Decode a string after the prefix scanned by the fast path. */
+static_noinline yyjson_sv sr_read_str_slow(yyjson_sr *sr,
+                                           const u8 *prefix_end) {
+    yyjson_sv empty = { NULL, 0 }, str;
+    u64 pos;
+    const u8 *src, *end, *dst_lim;
+    u8 *dst;
+    const char *msg;
+    bool inv = has_rflag(sr->flg, YYJSON_READ_ALLOW_INVALID_UNICODE, true);
+    if (unlikely(sr_failed(sr))) return empty;
+    if (unlikely(!sr_skip_space(sr, NULL))) {
+        return_err_val(UNEXPECTED_END, MSG_NOT_END, empty);
+    }
+    if (unlikely(*sr->cur != '"')) {
+        return_err_val(UNEXPECTED_CHARACTER, MSG_EXPECT("a string"), empty);
+    }
+    pos = yyjson_sr_get_pos(sr);
+    str.ptr = (const char *)++sr->cur;
+    str.len = prefix_end ? (usize)(prefix_end - sr->cur) : 0;
+    sr->cur += str.len;
+    if (!sr_check_len(sr, str.len, pos)) return empty;
+    src = sr->cur;
+    end = sr->end;
+    dst = constcast(u8 *)str.ptr + str.len;
+    dst_lim = sr->max_val_len < (usize)(end - (const u8 *)str.ptr) ?
+              (const u8 *)str.ptr + sr->max_val_len : end;
+    if (prefix_end) goto inspect;
+
+    while (true) {
+        if (dst == src) {
+            const u8 *p = inv ? sr_skip_str(src) :
+                                yyjson_impl_sr_scan_str_fast(src, true);
+            dst += (usize)(p - src);
+            src = p;
+        } else {
+            /* copy short runs by byte; switch to word copies after one word */
+            const u8 *word_at = src + sizeof(usize);
+            while (yyjson_impl_sr_char_is(*src, ASCII)) {
+                *dst++ = *src++;
+                if (src == word_at) {
+                    while (true) {
+                        usize w = word_load(src);
+                        if (word_has_str_esc(w)) break;
+                        word_store(dst, w);
+                        dst += sizeof(usize);
+                        src += sizeof(usize);
+                    }
+                    while (yyjson_impl_sr_char_is(*src, ASCII)) {
+                        *dst++ = *src++;
+                    }
+                    break;
+                }
+            }
+        }
+
+    inspect:
+        if (likely(*src == '"')) {
+            str.len = (usize)(dst - (const u8 *)str.ptr);
+            if (!sr_check_len(sr, str.len, pos)) return empty;
+            sr->cur = src + 1;
+            break;
+        }
+        if (likely(*src == '\\')) {
+            do {
+                if (unlikely((usize)(end - src) < 2)) goto refill;
+                switch (src[1]) {
+                    case '"':  *dst++ = '"';  src += 2; break;
+                    case '\\': *dst++ = '\\'; src += 2; break;
+                    case '/':  *dst++ = '/';  src += 2; break;
+                    case 'b':  *dst++ = '\b'; src += 2; break;
+                    case 'f':  *dst++ = '\f'; src += 2; break;
+                    case 'n':  *dst++ = '\n'; src += 2; break;
+                    case 'r':  *dst++ = '\r'; src += 2; break;
+                    case 't':  *dst++ = '\t'; src += 2; break;
+                    case 'u': {
+                        u8 *cur;
+                        usize left = (usize)(end - src);
+                        if (unlikely(left < 12) && !sr->eof &&
+                            sr_uni_needs_more(src, left)) goto refill;
+                        cur = constcast(u8 *)src;
+                        if (unlikely(!read_uni_esc(&cur, &dst, &msg))) {
+                            goto fail_str;
+                        }
+                        src = cur;
+                        break;
+                    }
+                    default:
+                        msg = MSG_STR_ESC;
+                        goto fail_str;
+                }
+                if (unlikely(dst > dst_lim)) goto fail_len;
+            } while (*src == '\\');
+            continue;
+        }
+        if (unlikely(src >= end)) goto refill;
+        if (*src & 0x80) {
+#if !YYJSON_DISABLE_UTF8_VALIDATION
+            if (!inv) {
+                const u8 *u_start = src;
+                u32 uni = byte_load_4(src);
+                u32 tmp;
+                while (is_utf8_seq3(uni)) {
+                    byte_copy_4(dst, &uni);
+                    dst += 3;
+                    src += 3;
+                    uni = byte_load_4(src);
+                }
+                if (is_utf8_seq1(uni)) continue;
+                while (is_utf8_seq2(uni)) {
+                    byte_copy_2(dst, &uni);
+                    dst += 2;
+                    src += 2;
+                    uni = byte_load_4(src);
+                }
+                while (is_utf8_seq4(uni)) {
+                    byte_copy_4(dst, &uni);
+                    dst += 4;
+                    src += 4;
+                    uni = byte_load_4(src);
+                }
+                if (src != u_start) continue;
+                if (!sr->eof && is_truncated_utf8(src, end)) goto refill;
+                msg = MSG_STR_UTF8;
+                goto fail_str;
+            }
+#endif
+            while (*src & 0x80) *dst++ = *src++;
+            continue;
+        }
+        /* control char < 0x20 */
+        if (!inv) {
+            msg = MSG_STR_CTRL;
+            goto fail_str;
+        }
+        if (unlikely(dst >= dst_lim)) goto fail_len;
+        *dst++ = *src++;
+        continue;
+
+    refill:
+        str.len = (usize)(dst - (const u8 *)str.ptr);
+        if (!sr_check_len(sr, str.len, pos)) return empty;
+        sr->cur = src;
+        if (!sr_refill(sr, &str)) {
+            if (sr_failed(sr)) return empty;
+            /* at EOF, let the decoder report partial Unicode sequences */
+            if (sr->cur == sr->end ||
+                (*sr->cur == '\\' && sr->cur + 1 == sr->end)) {
+                return_err_val(UNEXPECTED_END, MSG_STR_END, empty);
+            }
+        }
+        src = sr->cur;
+        end = sr->end;
+        dst = constcast(u8 *)str.ptr + str.len;
+        dst_lim = sr->max_val_len < (usize)(end - (const u8 *)str.ptr) ?
+                  (const u8 *)str.ptr + sr->max_val_len : end;
+    }
+    /* the consumed quote leaves one byte for the terminator */
+    *constcast(char *)(str.ptr + str.len) = '\0';
+    if (!str.len) str.ptr = "";
+    sr->state = YYJSON_SR_STATE_DONE;
+    return str;
+
+fail_len:
+    sr_set_err_at(sr, YYJSON_READ_ERROR_VALUE_LENGTH, MSG_VAL_LEN, pos);
+    return empty;
+
+fail_str:
+    str.len = (usize)(dst - (const u8 *)str.ptr);
+    if (!sr_check_len(sr, str.len, pos)) return empty;
+    sr->cur = src;
+    return_err_val(INVALID_STRING, msg, empty);
+}
+
+yyjson_sv yyjson_sr_read_str(yyjson_sr *sr) {
+    yyjson_sv empty = { NULL, 0 };
+    if (unlikely(!sr)) return empty;
+    if (unlikely(!yyjson_impl_sr_has_val(sr))) {
+        sr_no_val(sr);
+        return empty;
+    }
+    return sr_scan_str(sr);
+}
+
+#if !YYJSON_DISABLE_FAST_FP_CONV && YYJSON_DOUBLE_MATH_CORRECT
+
+/** Combine 4 little-endian digits (0..9 per byte) into 0..9999. */
+static_inline u32 sr_dec4(u32 w) {
+    w = (w * 10 + (w >> 8)) & 0x00FF00FF;
+    return (w & 0xFF) * 100 + (w >> 16);
+}
+
+/** Check whether all 4 bytes (XORed with '0') are digits 0..9. */
+static_inline bool sr_is_dec4(u32 w) {
+    return !((w | (w + (u32)0x76767676)) & 0x80808080);
+}
+
+/** Fast path for long decimals (at least 9 fractional digits, no exponent).
+    `p` points at the 8th fractional digit (first 7 are already in `sig`). */
+static_noinline const u8 *sr_parse_real_long(const u8 *cur, const u8 *p,
+                                             u64 sig, f64 *out) {
+    const u8 *more = p;
+    bool neg = (*cur == '-');
+    const u8 *start = cur + neg;
+    usize frac;
+    u64 raw;
+    u8 d;
+
+    start += *start == '0';
+    /* on 32-bit, `sig` from the caller holds at most 9 digits safely */
+    if (sizeof(usize) == 4 && (usize)(p - start) > 10) return NULL;
+    while (true) {
+        u32 w = byte_load_4_le(p) ^ (u32)0x30303030;
+        if (!sr_is_dec4(w)) break;
+        sig = sig * 10000 + sr_dec4(w);
+        p += 4;
+    }
+    while ((d = (u8)(*p - '0')) <= 9) {
+        sig = sig * 10 + d;
+        p++;
+    }
+    /* at most 19 digits plus the decimal point */
+    if ((usize)(p - start) > 20) return NULL;
+    frac = 7 + (usize)(p - more);
+    if (!yyjson_impl_sr_char_is(*p, DELIM)) return NULL;
+    if (sig < ((u64)1 << 53)) {
+        f64 val = (f64)(i64)sig / f64_pow10_table[frac];
+        *out = neg ? -val : val;
+    } else {
+        if (!f64_from_dec(sig, -(i32)frac, &raw)) return NULL;
+        *out = f64_from_bits(raw | ((u64)neg << 63));
+    }
+    return p;
+}
+
+#endif
+
+/** Fast path for integers and decimals without exponents. */
+const u8 *yyjson_impl_sr_parse_real_fast(const u8 *cur, f64 *out) {
+#if YYJSON_DISABLE_FAST_FP_CONV || !YYJSON_DOUBLE_MATH_CORRECT
+    (void)cur;
+    (void)out;
+    return NULL;
+#else
+    bool neg = (*cur == '-');
+    const u8 *start, *p;
+    usize sig;
+    usize frac;
+    usize max_digits = sizeof(usize) == 4 ? 9 : 15;
+    u8 d;
+
+    /* exclude the leading zero when counting digits */
+    if (likely(memcmp(cur, "0.", 2) == 0)) {
+        p = start = cur + 1;
+        sig = 0;
+    } else {
+        start = cur + neg;
+        p = start + 1;
+        sig = (u8)(*start - '0');
+        if (unlikely(sig > 9)) return NULL;
+        if (sig == 0) {
+            start++;
+        } else {
+            while ((d = (u8)(*p - '0')) <= 9) {
+                sig = sig * 10 + d;
+                p++;
+            }
+        }
+        if (*p != '.') {
+            if (unlikely((usize)(p - start) > (sizeof(usize) == 4 ? 9 : 18) ||
+                         !yyjson_impl_sr_char_is(*p, DELIM))) return NULL;
+            /* integer -0 becomes 0; decimal -0.0 keeps its sign */
+            *out = (f64)(neg ? -(i64)sig : (i64)sig);
+            return p;
+        }
+    }
+    {
+        const u8 *digits = ++p;
+        /* padding covers the lookahead; XOR maps digits to 0..9 */
+        u32 w = byte_load_4_le(p) ^ (u32)0x30303030;
+        if (sr_is_dec4(w)) {
+            sig = sig * 10000 + sr_dec4(w);
+            p += 4;
+            if ((d = (u8)(*p - '0')) > 9) goto done;
+            sig = sig * 10 + d;
+            p++;
+            if ((d = (u8)(*p - '0')) > 9) goto done;
+            sig = sig * 10 + d;
+            p++;
+            if ((d = (u8)(*p - '0')) > 9) goto done;
+            sig = sig * 10 + d;
+            p++;
+            if ((d = (u8)(*p - '0')) > 9) goto done;
+            if ((u8)(p[1] - '0') <= 9) {
+                return sr_parse_real_long(cur, p, sig, out);
+            }
+            sig = sig * 10 + d;
+            p++;
+        } else {
+            while ((d = (u8)(*p - '0')) <= 9) {
+                sig = sig * 10 + d;
+                p++;
+            }
+        }
+done:
+        frac = (usize)(p - digits);
+        /* at most 9 or 15 digits plus the decimal point */
+        if (unlikely(!frac || (usize)(p - start) > max_digits + 1)) {
+            return NULL;
+        }
+    }
+    if (unlikely(!yyjson_impl_sr_char_is(*p, DELIM))) return NULL;
+    *out = (f64)(i64)sig / f64_pow10_table[frac];
+    if (neg) *out = -*out;
+    return p;
+#endif
+}
+
+/** Check the requested number type. */
+static bool sr_num_check(yyjson_sr *sr, const yyjson_val *v, u8 kind,
+                         const u8 *start) {
+    const char *msg;
+    if (kind == YYJSON_SR_NUM_ANY ||
+        (kind == YYJSON_SR_NUM_REAL && yyjson_is_num(v)) ||
+        (kind == YYJSON_SR_NUM_UINT && yyjson_is_uint(v)) ||
+        (kind == YYJSON_SR_NUM_SINT &&
+         (yyjson_is_sint(v) || (yyjson_is_uint(v) &&
+                                !(yyjson_get_uint(v) >> 63))))) {
+        return true;
+    }
+    msg = kind == YYJSON_SR_NUM_UINT ? "number is not an unsigned integer" :
+          kind == YYJSON_SR_NUM_SINT ? "number is not a signed integer" :
+                                       "value is not a number";
+    return sr_set_err_at(sr, YYJSON_READ_ERROR_INVALID_NUMBER, msg,
+                         sr_pos_at(sr, start));
+}
+
+/** Returns whether `c` can end a number or literal.
+    At root level, another document may follow immediately. */
+static_inline bool sr_atom_end(const yyjson_sr *sr, u8 c) {
+    u8 cls = yyjson_impl_sr_char_table[c];
+    return (cls & YYJSON_SR_CHAR_DELIM) ||
+           (!sr->depth && (cls & YYJSON_TYPE_MASK));
+}
+
+/** Read a complete number token across refills, then parse it.
+    At EOF, parse directly if the remaining input fits the length limit. */
+static_noinline bool sr_read_num_slow(yyjson_sr *sr, yyjson_val *v, u8 kind) {
+    yyjson_sv token;
+    const u8 *start;
+    yyjson_read_flag flg;
+    u8 *cur, raw_end[1], *raw_ptr = raw_end;
+    const char *msg = NULL;
+    bool direct;
+    if (sr_failed(sr)) return false;
+    if (!sr_skip_space(sr, NULL)) return_err(UNEXPECTED_END, MSG_NOT_END);
+    if ((yyjson_impl_sr_char_table[*sr->cur] & YYJSON_TYPE_MASK) !=
+        YYJSON_TYPE_NUM) {
+        return_err(UNEXPECTED_CHARACTER, MSG_EXPECT("a number"));
+    }
+    direct = sr->eof && (usize)(sr->end - sr->cur) <= sr->max_val_len;
+    if (direct) {
+        token.ptr = (const char *)sr->cur;
+        token.len = (usize)(sr->end - sr->cur);
+    } else {
+        token = yyjson_sr_read_raw(sr);
+        if (sr_failed(sr) || !token.ptr) return false;
+    }
+    start = (const u8 *)token.ptr;
+    cur = constcast(u8 *)start;
+    flg = kind == YYJSON_SR_NUM_ANY ?
+          sr->flg & (YYJSON_READ_NUMBER_AS_RAW | YYJSON_READ_BIGNUM_AS_RAW) : 0;
+    memset(v, 0, sizeof(*v));
+    if (!read_num(&cur, &raw_ptr, flg, v, &msg)) goto fail_num;
+    if ((!direct && cur != start + token.len) ||
+        (cur < sr->end && !sr_atom_end(sr, *cur))) {
+        goto fail_num;
+    }
+    if (!sr_check_len(sr, (usize)(cur - start), sr_pos_at(sr, start))) {
+        return false;
+    }
+    sr->cur = cur;
+    sr->state = YYJSON_SR_STATE_DONE;
+    return sr_num_check(sr, v, kind, start);
+
+fail_num:
+    return sr_set_err_at(sr, YYJSON_READ_ERROR_INVALID_NUMBER,
+                         msg ? msg : MSG_NUM, sr_pos_at(sr, start));
+}
+
+bool yyjson_impl_sr_read_num(yyjson_sr *sr, yyjson_val *v, u8 kind) {
+    if (unlikely(!sr || sr_failed(sr))) return false;
+    if (unlikely(!yyjson_impl_sr_has_val(sr))) {
+        return sr_no_val(sr);
+    }
+    if (likely(kind != YYJSON_SR_NUM_ANY ||
+               !(sr->flg & (YYJSON_READ_NUMBER_AS_RAW |
+                            YYJSON_READ_BIGNUM_AS_RAW)))) {
+        u8 *cur = constcast(u8 *)sr->cur;
+        u8 raw_end[1], *raw_ptr = raw_end;
+        const char *msg;
+        if (likely(read_num(&cur, &raw_ptr, 0, v, &msg) &&
+                   cur < sr->end && yyjson_impl_sr_char_is(*cur, DELIM) &&
+                   (usize)(cur - sr->cur) <= sr->max_val_len)) {
+            const u8 *start = sr->cur;
+            sr->cur = cur;
+            sr->state = YYJSON_SR_STATE_DONE;
+            return sr_num_check(sr, v, kind, start);
+        }
+    }
+    return sr_read_num_slow(sr, v, kind);
+}
+
+bool yyjson_impl_sr_obj_find_req(yyjson_sr *sr, const char *key,
+                                 usize key_len) {
+    if (likely(yyjson_sr_obj_findn(sr, key, key_len))) return true;
+    if (!sr_failed(sr)) {
+        return_err(KEY_NOT_FOUND, "key not found in the rest of the object");
+    }
+    return false;
+}
+
+/** Read a boolean or null literal across windows. */
+static_noinline bool sr_read_lit_slow(yyjson_sr *sr, yyjson_type type) {
+    const char *lit;
+    const u8 *cur;
+    usize len, left;
+    bool value;
+    if (sr_failed(sr)) return false;
+    if (!sr_skip_space(sr, NULL)) {
+        return_err(UNEXPECTED_END, MSG_NOT_END);
+    }
+    if (type == YYJSON_TYPE_NULL) {
+        if (*sr->cur != 'n') {
+            return_err(UNEXPECTED_CHARACTER, MSG_EXPECT("'null'"));
+        }
+        value = false;
+        lit = "null";
+        len = 4;
+    } else {
+        if (*sr->cur != 't' && *sr->cur != 'f') {
+            return_err(UNEXPECTED_CHARACTER, MSG_EXPECT("a boolean"));
+        }
+        value = *sr->cur == 't';
+        lit = value ? "true" : "false";
+        len = value ? 4 : 5;
+    }
+    while (!sr->eof) {
+        left = (usize)(sr->end - sr->cur);
+        if (left > len || memcmp(sr->cur, lit, left)) break;
+        if (left == len && len > sr->max_val_len) {
+            return sr_check_len(sr, len, yyjson_sr_get_pos(sr));
+        }
+        if (!sr_refill(sr, NULL)) break;
+    }
+    if (sr_failed(sr)) return false;
+    cur = sr->cur;
+    left = (usize)(sr->end - cur);
+    if (left < len || memcmp(cur, lit, len)) goto fail_lit;
+    if (!sr_check_len(sr, len, yyjson_sr_get_pos(sr))) return false;
+    if (!sr_atom_end(sr, cur[len]) || (left == len && !sr->eof)) goto fail_lit;
+    sr->cur = cur + len;
+    sr->state = YYJSON_SR_STATE_DONE;
+    return value;
+
+fail_lit:
+    return_err(LITERAL, type == YYJSON_TYPE_NULL ? MSG_CHAR_N :
+               value ? MSG_CHAR_T : MSG_CHAR_F);
+}
+
+/** Literal fast path. Returns true only for the boolean true token. */
+static_inline bool sr_read_lit(yyjson_sr *sr, yyjson_type type) {
+    const u8 *cur;
+    usize left, len;
+    if (unlikely(!sr)) return false;
+    if (unlikely(!yyjson_impl_sr_has_val(sr))) {
+        return sr_no_val(sr);
+    }
+    cur = sr->cur;
+    left = (usize)(sr->end - cur);
+    if (left >= 5 && sr->max_val_len >= 4 &&
+        (type == YYJSON_TYPE_NULL ? memcmp(cur, "null", 4) == 0 :
+                                    memcmp(cur, "true", 4) == 0) &&
+        yyjson_impl_sr_char_is(cur[4], DELIM)) {
+        len = 4;
+    } else if (type == YYJSON_TYPE_BOOL && left >= 6 &&
+               sr->max_val_len >= 5 && memcmp(cur, "false", 5) == 0 &&
+               yyjson_impl_sr_char_is(cur[5], DELIM)) {
+        len = 5;
+    } else {
+        return sr_read_lit_slow(sr, type);
+    }
+    sr->cur = cur + len;
+    sr->state = YYJSON_SR_STATE_DONE;
+    return type == YYJSON_TYPE_BOOL && len == 4;
+}
+
+bool yyjson_sr_read_bool(yyjson_sr *sr) {
+    return sr_read_lit(sr, YYJSON_TYPE_BOOL);
+}
+
+bool yyjson_sr_read_null(yyjson_sr *sr) {
+    (void)sr_read_lit(sr, YYJSON_TYPE_NULL);
+    return sr && sr->state != YYJSON_SR_STATE_FAIL;
+}
+
+yyjson_sv yyjson_sr_read_raw(yyjson_sr *sr) {
+    yyjson_sv sv = { NULL, 0 };
+    const u8 *start, *next;
+    if (!sr || sr_failed(sr)) return sv;
+    if (!yyjson_impl_sr_has_val(sr)) {
+        sr_no_val(sr);
+        return sv;
+    }
+    if (!sr_skip_space(sr, NULL)) {
+        return_err_val(UNEXPECTED_END, MSG_NOT_END, sv);
+    }
+    start = sr->cur;
+    if (!yyjson_impl_sr_char_is(*start, VAL)) {
+        return_err_val(UNEXPECTED_CHARACTER, MSG_CHAR, sv);
+    }
+    next = yyjson_impl_sr_skip_win(sr, start);
+    if (!next) {
+        /* refills preserve the token and update its start */
+        yyjson_sv val;
+        val.ptr = (const char *)start;
+        val.len = 0;
+        sr->cur = sr->end;
+        if (!yyjson_impl_sr_skip_more(sr, &val)) return sv;
+        start = (const u8 *)val.ptr;
+        next = sr->cur;
+    }
+    if (!sr_check_len(sr, (usize)(next - start), sr_pos_at(sr, start))) {
+        return sv;
+    }
+    sv.ptr = (const char *)start;
+    sv.len = (usize)(next - start);
+    sr->cur = next;
+    sr->state = YYJSON_SR_STATE_DONE;
+    return sv;
+}
+
+bool yyjson_impl_sr_read_scalar(yyjson_sr *sr, yyjson_val *val) {
+    yyjson_type type;
+    if (!sr || !val || sr_failed(sr)) return false;
+    if (!yyjson_impl_sr_has_val(sr)) return sr_no_val(sr);
+    type = yyjson_sr_peek_type(sr);
+    switch (type) {
+        case YYJSON_TYPE_NULL: {
+            if (!yyjson_sr_read_null(sr)) return false;
+            unsafe_yyjson_set_null(val);
+            val->uni.u64 = 0;
+            return true;
+        }
+        case YYJSON_TYPE_BOOL: {
+            bool value = yyjson_sr_read_bool(sr);
+            if (sr_failed(sr)) return false;
+            unsafe_yyjson_set_bool(val, value);
+            val->uni.u64 = 0;
+            return true;
+        }
+        case YYJSON_TYPE_NUM: {
+            return yyjson_impl_sr_read_num(sr, val, YYJSON_SR_NUM_ANY);
+        }
+        case YYJSON_TYPE_STR: {
+            yyjson_sv value = yyjson_sr_read_str(sr);
+            if (sr_failed(sr)) return false;
+            unsafe_yyjson_set_strn(val, value.ptr, value.len);
+            return true;
+        }
+        default: {
+            if (!sr_skip_space(sr, NULL)) {
+                return_err(UNEXPECTED_END, MSG_NOT_END);
+            }
+            return_err(UNEXPECTED_CHARACTER, MSG_EXPECT("a scalar value"));
+        }
+    }
+}
+
+bool yyjson_sr_finish(yyjson_sr *sr) {
+    if (!sr || sr_failed(sr)) return false;
+    if (sr->depth) {
+        return_err(INVALID_PARAMETER, MSG_CTN_OPEN);
+    }
+    if (sr->state == YYJSON_SR_STATE_ROOT && !sr_skip_space(sr, NULL)) {
+        if (sr_failed(sr)) return false;
+        return_err(EMPTY_CONTENT, MSG_DAT_EMPTY);
+    }
+    if (!sr_skip_unread(sr)) return false;
+    if (sr_skip_space(sr, NULL)) {
+        return_err(UNEXPECTED_CONTENT, MSG_GARBAGE);
+    }
+    return !sr_failed(sr);
+}
+
+bool yyjson_sr_doc_next(yyjson_sr *sr) {
+    if (likely(sr && !sr->depth && sr->state == YYJSON_SR_STATE_DONE)) {
+        const u8 *cur = yyjson_impl_sr_skip_space(sr->cur);
+        if (likely(cur < sr->end)) {
+            sr->cur = cur;
+            sr->state = YYJSON_SR_STATE_VAL;
+            return true;
+        }
+    }
+    if (!sr || sr_failed(sr)) return false;
+    if (sr->depth) {
+        return_err(INVALID_PARAMETER, MSG_CTN_OPEN);
+    }
+    /* the first call exposes the first root instead of skipping it */
+    if (sr->state != YYJSON_SR_STATE_ROOT && !sr_skip_unread(sr)) return false;
+    if (!sr_skip_space(sr, NULL)) {
+        /* an empty sequence also ends in DONE */
+        if (!sr_failed(sr)) sr->state = YYJSON_SR_STATE_DONE;
+        return false;
+    }
+    sr->state = YYJSON_SR_STATE_VAL;
+    return true;
+}
+
+#undef return_err
+#undef return_err_val
+#endif /* !YYJSON_DISABLE_STREAMING && !YYJSON_DISABLE_READER */
+
+
+
+#if !YYJSON_DISABLE_STREAMING && !YYJSON_DISABLE_WRITER
+
+/*==============================================================================
+ * MARK: - Streaming Writer (Private)
+ *============================================================================*/
+
+/*
+ Data layout:
+
+   hdr               cur                  buf_end
+   [ buffered output | free space | stack ]
+                                    <--
+
+ Output and the stack share one buffer starting at `hdr`.
+ Each open container stores one parent-state byte at `buf_end[-depth]`.
+ In memory mode, `buf_end` points to the byte reserved for `\0` and `lim`
+ is `buf_end - depth`. A dynamic buffer can grow without flushing.
+ A fixed buffer neither grows nor flushes.
+
+ With a callback, `lim` is also capped at `hdr + win_size`. The buffer is
+ flushed when full and may grow to make room for the stack.
+ */
+
+/* Default initial buffer capacity for dynamic memory writer. */
+#define SW_DYN_CAP_DEF ((usize)512)
+
+#define return_err(_code, _msg) do { \
+    (void)sw_set_err(sw, YYJSON_WRITE_ERROR_##_code, _msg); \
+    return false; \
+} while (false)
+
+static_inline bool sw_failed(const yyjson_sw *sw) {
+    return (sw->state & YYJSON_SW_STATE_FAIL) != 0;
+}
+
+static bool sw_set_err(yyjson_sw *sw, yyjson_write_code code, const char *msg) {
+    if (sw_failed(sw)) return false;
+    sw->state |= YYJSON_SW_STATE_FAIL;
+    sw->err.code = code;
+    sw->err.msg = msg;
+    return false;
+}
+
+/** Update `win_end` and `lim` for the current buffer. */
+static_inline void sw_sync_lim(yyjson_sw *sw) {
+    u8 *stack_bot = sw->buf_end - sw->depth;
+    sw->win_end = (sw->write &&
+                   (usize)(sw->buf_end - sw->hdr) > sw->win_size) ?
+                  (sw->hdr + sw->win_size) : sw->buf_end;
+    sw->lim = stack_bot < sw->win_end ? stack_bot : sw->win_end;
+}
+
+static void sw_init(yyjson_sw *sw, const yyjson_sw_opts *opts,
+                    const yyjson_alc *alc_ptr) {
+    yyjson_alc alc = alc_ptr ? *alc_ptr : YYJSON_DEFAULT_ALC;
+    memset(sw, 0, sizeof(*sw));
+    sw->alc = alc;
+    sw->flg = opts ? opts->flg : 0;
+    sw->max_depth = opts && opts->max_depth ? opts->max_depth : USIZE_MAX;
+#if YYJSON_WRITER_DEPTH_LIMIT
+    if (sw->max_depth > (usize)YYJSON_WRITER_DEPTH_LIMIT)
+        sw->max_depth = (usize)YYJSON_WRITER_DEPTH_LIMIT;
+#endif
+    sw->win_size = opts && opts->win_size ?
+                   opts->win_size : STREAM_WIN_SIZE_DEF;
+    sw->state = (u8)(YYJSON_SW_STATE_ROOT |
+        ((sw->flg & (YYJSON_WRITE_PRETTY | YYJSON_WRITE_PRETTY_TWO_SPACES |
+                     YYJSON_WRITE_PRETTY_TABS)) ?
+         YYJSON_SW_STATE_PRETTY : 0));
+}
+
+/** Allocate the output buffer and reserve a terminator for memory output. */
+static bool sw_alloc(yyjson_sw *sw, usize cap) {
+    usize size;
+    sw->hdr = sbuf_alloc(&sw->alc, cap, &size, &sw->grow);
+    if (!sw->hdr) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+    sw->own = true;
+    sw->cur = sw->hdr;
+    sw->buf_end = sw->hdr + size;
+    if (!sw->write) *--sw->buf_end = '\0';
+    sw_sync_lim(sw);
+    return true;
+}
+
+static u8 *sw_detach(yyjson_sw *sw) {
+    u8 *buf = sw->hdr;
+    sw->hdr = NULL;
+    sw->cur = NULL;
+    sw->lim = NULL;
+    sw->buf_end = NULL;
+    sw->win_end = NULL;
+    sw->write = NULL;
+    sw->own = false;
+    return buf;
+}
+
+/** Grow the shared buffer, keeping the stack. For a quoted string,
+    `min_extra` is the space needed before escaping. */
+static bool sw_grow(yyjson_sw *sw, usize extra, usize min_extra) {
+    u8 *buf;
+    usize size, ofs, need, rsv = sw->write ? 0 : 1;
+    if (!sw->grow) return false;
+    size = (usize)(sw->buf_end - sw->hdr) + rsv;
+    ofs = (usize)(sw->cur - sw->hdr);
+    if (size > USIZE_MAX / 2 || extra > USIZE_MAX - size) return false;
+    need = yyjson_max(size * 2, size + extra);
+    buf = sbuf_grow(&sw->alc, sw->hdr, &size, need, sw->depth + rsv);
+    if (!buf && !sw->write) {
+        /* keep geometric growth for writes made in small chunks */
+        usize retry = min_extra ? min_extra : yyjson_max(size / 2, extra);
+        if (retry < need - size) {
+            buf = sbuf_grow(&sw->alc, sw->hdr, &size, size + retry,
+                            sw->depth + rsv);
+        }
+    }
+    if (!buf) return false;
+
+    sw->buf_end = buf + size - rsv;
+    sw->hdr = buf;
+    sw->cur = buf + ofs;
+    sw_sync_lim(sw);
+    return true;
+}
+
+#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
+static bool sw_file_write(void *ctx, const void *src, usize len) {
+    return fwrite(src, 1, len, (FILE *)ctx) == len;
+}
+#endif /* !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE */
+
+/** Flush callback output and try to grow the buffer if the stack
+    takes up at least half of it. */
+static_inline bool sw_flush_room(yyjson_sw *sw) {
+    if (!sw->write) return true;
+    if (!yyjson_sw_flush(sw)) return false;
+    if (sw->grow && sw->depth &&
+        sw->depth >= (usize)(sw->buf_end - sw->hdr) / 2) {
+        (void)sw_grow(sw, 0, 0);
+    }
+    return true;
+}
+
+/** Flush or grow until `need` bytes are free. */
+static_noinline bool sw_reserve_slow(yyjson_sw *sw, usize need) {
+    if (!sw_flush_room(sw)) return false;
+    if (sw->lim >= sw->cur && (usize)(sw->lim - sw->cur) >= need) return true;
+    if (sw_grow(sw, need, 0) && (usize)(sw->lim - sw->cur) >= need) return true;
+    if (sw->grow) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+    return_err(BUFFER_LIMIT, MSG_BUF_LIMIT);
+}
+
+/** Make `need` bytes free in the window, flushing or growing if needed. */
+static_inline bool sw_reserve(yyjson_sw *sw, usize need) {
+    return likely((usize)(sw->lim - sw->cur) >= need) ||
+           sw_reserve_slow(sw, need);
+}
+
+/** Write `len` bytes. Large blocks are passed directly to the callback
+    in chunks of at most `win_size` bytes. */
+static bool sw_write_bytes(yyjson_sw *sw, const void *src, usize len) {
+    const u8 *cur = (const u8 *)src;
+    usize cap;
+    if (!sw->write) {
+        if (!len) return true;
+        if (!sw_reserve(sw, len)) return false;
+        memcpy(sw->cur, cur, len);
+        sw->cur += len;
+        return true;
+    }
+    cap = (usize)(sw->lim - sw->hdr);
+    if (len >= cap) {
+        if (!yyjson_sw_flush(sw)) return false;
+        cap = (usize)(sw->win_end - sw->hdr);
+        while (len) {
+            usize num = yyjson_min(len, cap);
+            if (!sw->write(sw->ctx, cur, num)) {
+                return_err(STREAMING_IO, MSG_WRITE);
+            }
+            sw->ofs += (u64)num;
+            cur += num;
+            len -= num;
+        }
+    } else {
+        while (len) {
+            usize num;
+            if (!sw_reserve(sw, 1)) return false;
+            num = yyjson_min(len, (usize)(sw->lim - sw->cur));
+            memcpy(sw->cur, cur, num);
+            sw->cur += num;
+            cur += num;
+            len -= num;
+        }
+    }
+    return true;
+}
+
+static_inline bool sw_write_byte(yyjson_sw *sw, u8 byte) {
+    if (unlikely(!sw_reserve(sw, 1))) return false;
+    *sw->cur++ = byte;
+    return true;
+}
+
+/** Write comma, newline and indent when it does not fit in the window. */
+static_noinline bool sw_pretty_slow(yyjson_sw *sw, usize len, bool tabs,
+                                    bool comma) {
+    static const char spaces[] = repeat16("    ");
+    static const char tab_chars[] = repeat16("\t\t\t\t");
+    const char *pad = tabs ? tab_chars : spaces;
+    usize chunk = sizeof(spaces) - 1;
+    if (comma && !sw_write_byte(sw, ',')) return false;
+    if (!sw_write_byte(sw, '\n')) return false;
+    while (len >= chunk) {
+        if (!sw_write_bytes(sw, pad, chunk)) return false;
+        len -= chunk;
+    }
+    return !len || sw_write_bytes(sw, pad, len);
+}
+
+/** Write an optional comma, newline and indent in pretty mode. */
+static_inline bool sw_pretty_inline(yyjson_sw *sw, usize depth, bool comma) {
+    bool tabs = (sw->flg & YYJSON_WRITE_PRETTY_TABS) != 0;
+    usize shift = tabs ? 0 : (sw->flg & YYJSON_WRITE_PRETTY_TWO_SPACES) ? 1 : 2;
+    usize len;
+    if (unlikely(depth > (USIZE_MAX >> shift))) {
+        return_err(BUFFER_LIMIT, MSG_BUF_LIMIT);
+    }
+    len = depth << shift;
+    if (likely(len <= USIZE_MAX - 2 &&
+               (usize)(sw->lim - sw->cur) >= len + 1 + (usize)comma)) {
+        u8 *dst = sw->cur;
+        u8 ch = tabs ? '\t' : ' ';
+        if (comma) *dst++ = ',';
+        *dst++ = '\n';
+        sw->cur = dst + len;
+        memset(dst, ch, len);
+        return true;
+    }
+    return sw_pretty_slow(sw, len, tabs, comma);
+}
+
+static_noinline bool sw_pretty(yyjson_sw *sw, usize depth, bool comma) {
+    return sw_pretty_inline(sw, depth, comma);
+}
+
+/** Prepare a value slot and write an array separator if needed. */
+static_inline bool sw_before_val(yyjson_sw *sw) {
+    u8 state = sw->state;
+
+    /* object value: key must have been written (KEY) */
+    if (state & YYJSON_SW_STATE_OBJ) {
+        if (likely(state & YYJSON_SW_STATE_KEY)) return true;
+
+    /* document root: only one value before doc_end or finish */
+    } else if (unlikely(state & YYJSON_SW_STATE_ROOT)) {
+        if (likely(!(state & (YYJSON_SW_STATE_DONE |
+                              YYJSON_SW_STATE_END)))) return true;
+
+    /* array element: emit pretty indent or compact ',' separator */
+    } else {
+        if (unlikely(state & YYJSON_SW_STATE_PRETTY)) {
+            bool comma = (state & YYJSON_SW_STATE_DONE) != 0;
+            return sw_pretty(sw, sw->depth, comma);
+        }
+        if (state & YYJSON_SW_STATE_DONE) {
+            if (unlikely(!sw_reserve(sw, 1))) return false;
+            *sw->cur++ = ',';
+        }
+        return true;
+    }
+
+    return_err(INVALID_PARAMETER,
+        (state & YYJSON_SW_STATE_OBJ) ? "expected an object key" :
+        (state & YYJSON_SW_STATE_END) ? "writer is already finished" :
+        "root value is already complete");
+}
+
+/* Keep `write_str_body` out of line so callers do not duplicate it. */
+static_noinline u8 *sw_write_str_body(u8 *cur, bool esc, bool inv,
+                                      const u8 **str, usize len,
+                                      const char_enc_type *enc_table,
+                                      const u8 *hex_table, u8 *lim) {
+    return write_str_body(cur, esc, inv, str, len, enc_table, hex_table, lim);
+}
+
+/** Encode the remaining bytes and the closing quote. */
+static bool sw_write_str_rest(yyjson_sw *sw, const char *str, usize len) {
+    const char_enc_type *enc_table = get_enc_table_with_flag(sw->flg);
+    const u8 *hex_table = get_hex_table_with_flag(sw->flg);
+    const u8 *src = (const u8 *)str;
+    bool esc = (sw->flg & YYJSON_WRITE_ESCAPE_UNICODE) != 0;
+    bool inv = has_wflag(sw->flg, YYJSON_WRITE_ALLOW_INVALID_UNICODE, true);
+    /* true if worst-case encoded string and closing quote fit in the window */
+    bool fits = len <= (USIZE_MAX - 1) / 6 &&
+                len * 6 + 1 <= (usize)(sw->lim - sw->cur);
+    while (len) {
+        const u8 *start = src;
+        u8 *dst = sw->cur, *next;
+        if (fits) {
+            while (len && enc_table[*src] == CHAR_ENC_ESC_A) {
+                byte_copy_2(dst, &esc_single_char_table[*src * 2]);
+                dst += 2;
+                src++;
+                len--;
+            }
+            next = write_str_body(dst, esc, inv, &src, len,
+                                  enc_table, hex_table, NULL);
+            if (unlikely(!next)) return_err(INVALID_STRING, MSG_STR_UTF8);
+            *next++ = '"';
+            sw->cur = next;
+            return true;
+        }
+        next = sw_write_str_body(dst, esc, inv, &src, len, enc_table,
+                                 hex_table, sw->lim);
+        if (unlikely(!next)) return_err(INVALID_STRING, MSG_STR_UTF8);
+        sw->cur = next;
+        len -= (usize)(src - start);
+        if (!len) break;
+        if (sw->write && sw->cur != sw->hdr) {
+            if (!yyjson_sw_flush(sw)) return false;
+            continue;
+        }
+        /* encode into a small temp buffer if the window is too small */
+        {
+            u8 tmp[4 * 6 + 2];
+            start = src;
+            next = sw_write_str_body(tmp, esc, inv, &src, len, enc_table,
+                                     hex_table, tmp + sizeof(tmp));
+            if (unlikely(!next)) return_err(INVALID_STRING, MSG_STR_UTF8);
+            if (!sw_write_bytes(sw, tmp, (usize)(next - tmp))) return false;
+            len -= (usize)(src - start);
+        }
+    }
+    return sw_write_byte(sw, '"');
+}
+
+/** Write a quoted string. `plain` means it needs no escaping.
+    A string that may not fit is encoded in pieces across buffer windows. */
+static bool sw_write_str(yyjson_sw *sw, const char *str, usize len,
+                         bool plain, usize suffix_len) {
+    usize avail = (usize)(sw->lim - sw->cur);
+    if (plain || len > 256) {
+        usize need = len + 2 + suffix_len;
+        if (unlikely(need > avail && !sw->write && sw->grow &&
+                     need <= USIZE_MAX / 2)) {
+            usize extra = need - avail;
+            if (!sw_grow(sw, extra + need / 16, extra)) {
+                return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+            }
+            avail = (usize)(sw->lim - sw->cur);
+        }
+        if (plain) {
+            if (likely(need <= avail)) {
+                u8 *dst = sw->cur;
+                *dst++ = '"';
+                byte_copy_fast(dst, str, len);
+                dst[len] = '"';
+                sw->cur = dst + len + 1;
+                return true;
+            }
+            return sw_write_byte(sw, '"') &&
+                   sw_write_bytes(sw, str, len) && sw_write_byte(sw, '"');
+        }
+    }
+    if (likely(len <= (USIZE_MAX - 2) / 6)) {
+        usize need = len * 6 + 2;
+        usize cap = (usize)(sw->lim - sw->hdr);
+        if (need <= avail ||
+            (sw->write && need <= cap && sw_reserve(sw, need))) {
+            const char_enc_type *enc_table = get_enc_table_with_flag(sw->flg);
+            const u8 *hex_table = get_hex_table_with_flag(sw->flg);
+            bool esc = (sw->flg & YYJSON_WRITE_ESCAPE_UNICODE) != 0;
+            bool inv = has_wflag(sw->flg, YYJSON_WRITE_ALLOW_INVALID_UNICODE,
+                                 true);
+            u8 *end = write_str(sw->cur, esc, inv, (const u8 *)str, len,
+                                enc_table, hex_table);
+            if (unlikely(!end)) return_err(INVALID_STRING, MSG_STR_UTF8);
+            sw->cur = end;
+            return true;
+        }
+        if (unlikely(sw_failed(sw))) return false;
+    }
+    if (!sw_write_byte(sw, '"')) return false;
+    return sw_write_str_rest(sw, str, len);
+}
+
+/** Write a number through a temp buffer if the window is too small. */
+static_noinline bool sw_write_num_slow(yyjson_sw *sw, yyjson_val val) {
+    u8 num[FP_BUF_LEN];
+    u8 *end = write_num(num, &val, sw->flg & ~YYJSON_WRITE_ALLOW_INF_AND_NAN);
+    if (!end) return_err(NAN_OR_INF, MSG_NAN_INF);
+    if (!sw_write_bytes(sw, num, (usize)(end - num))) return false;
+    return yyjson_impl_sw_after_val(sw);
+}
+
+/** Write a UINT, SINT or REAL value. */
+static bool sw_write_num(yyjson_sw *sw, yyjson_val val) {
+    u8 *end;
+    if (unlikely(!sw_before_val(sw))) return false;
+    if (unlikely((usize)(sw->lim - sw->cur) < FP_BUF_LEN)) {
+        return sw_write_num_slow(sw, val);
+    }
+    end = write_num(sw->cur, &val, sw->flg & ~YYJSON_WRITE_ALLOW_INF_AND_NAN);
+    if (unlikely(!end)) return_err(NAN_OR_INF, MSG_NAN_INF);
+    sw->cur = end;
+    return yyjson_impl_sw_after_val(sw);
+}
+
+/** Format a signed 64-bit integer into `cur` (at least 21 bytes free). */
+static_inline u8 *sw_put_sint(u8 *cur, i64 val) {
+    u64 pos = (u64)val, neg = ~pos + 1;
+    usize sign = val < 0;
+    *cur = '-';
+    return write_u64(sign ? neg : pos, cur + sign);
+}
+
+static_inline bool sw_reject_inf_or_nan(const yyjson_sw *sw, f64 val) {
+    return (f64_is_inf(val) || f64_is_nan(val)) &&
+           !(sw->flg & YYJSON_WRITE_INF_AND_NAN_AS_NULL);
+}
+
+
+
+/*==============================================================================
+ * MARK: - Streaming Writer (Public)
+ *============================================================================*/
+
+bool yyjson_sw_init_dyn(yyjson_sw *sw, usize init_cap,
+                        const yyjson_sw_opts *opts, const yyjson_alc *alc) {
+    if (!sw) return false;
+    sw_init(sw, opts, alc);
+    if (unlikely(init_cap > USIZE_MAX / 2)) {
+        return_err(INVALID_PARAMETER, MSG_LARGE("init_cap"));
+    }
+    return sw_alloc(sw, init_cap ? init_cap : SW_DYN_CAP_DEF);
+}
+
+bool yyjson_sw_init_buf(yyjson_sw *sw, void *buf, usize cap,
+                        const yyjson_sw_opts *opts) {
+    if (!sw) return false;
+    sw_init(sw, opts, NULL);
+    if (!buf) return_err(INVALID_PARAMETER, MSG_NULL("buf"));
+    if (!cap) return_err(INVALID_PARAMETER, MSG_ZERO("cap"));
+    if (unlikely(cap > USIZE_MAX / 2)) {
+        return_err(INVALID_PARAMETER, MSG_LARGE("cap"));
+    }
+    sw->hdr = (u8 *)buf;
+    sw->cur = (u8 *)buf;
+    sw->buf_end = sw->hdr + cap - 1;
+    sw_sync_lim(sw);
+    return true;
+}
+
+bool yyjson_sw_init_cb(yyjson_sw *sw, yyjson_sw_write_cb write, void *ctx,
+                       const yyjson_sw_opts *opts, const yyjson_alc *alc) {
+    if (!sw) return false;
+    sw_init(sw, opts, alc);
+    if (!write) return_err(INVALID_PARAMETER, MSG_NULL("write"));
+    if (unlikely(sw->win_size > USIZE_MAX / 2)) {
+        return_err(INVALID_PARAMETER, MSG_LARGE("win_size"));
+    }
+    sw->write = write;
+    sw->ctx = ctx;
+    return sw_alloc(sw, sw->win_size);
+}
+
+#if !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE
+bool yyjson_sw_init_fp(yyjson_sw *sw, FILE *fp, const yyjson_sw_opts *opts,
+                       const yyjson_alc *alc) {
+    if (!sw) return false;
+    if (!fp) {
+        sw_init(sw, opts, alc);
+        return_err(INVALID_PARAMETER, MSG_NULL("fp"));
+    }
+    return yyjson_sw_init_cb(sw, sw_file_write, fp, opts, alc);
+}
+#endif /* !YYJSON_FREESTANDING && !YYJSON_DISABLE_FILE */
+
+
+
+void yyjson_sw_free(yyjson_sw *sw) {
+    if (!sw) return;
+    if (sw->own) sw->alc.free(sw->alc.ctx, sw_detach(sw));
+    sw_set_err(sw, YYJSON_WRITE_ERROR_INVALID_PARAMETER,
+               "writer has been freed");
+}
+
+yyjson_write_code yyjson_sw_get_err(const yyjson_sw *sw,
+                                    yyjson_write_err *err) {
+    if (likely(sw)) {
+        if (err) *err = sw->err;
+        return sw_failed(sw) ? sw->err.code : YYJSON_WRITE_SUCCESS;
+    }
+    if (err) {
+        err->code = YYJSON_WRITE_ERROR_INVALID_PARAMETER;
+        err->msg = MSG_NULL("sw");
+    }
+    return YYJSON_WRITE_ERROR_INVALID_PARAMETER;
+}
+
+bool yyjson_impl_sw_ctn_begin_slow(yyjson_sw *sw, u8 open) {
+    u8 *bot;
+    if (!sw || sw_failed(sw)) return false;
+    if (unlikely(sw->depth >= sw->max_depth)) {
+        return_err(DEPTH, MSG_DEPTH);
+    }
+    if (!sw_before_val(sw)) return false;
+    if (unlikely((usize)(sw->buf_end - sw->depth - sw->cur) < 2)) {
+        if (!sw->write && !sw->grow) return_err(BUFFER_LIMIT, MSG_BUF_LIMIT);
+        if (!sw_flush_room(sw)) return false;
+        if (unlikely((usize)(sw->buf_end - sw->depth - sw->cur) < 2)) {
+            if (!sw_grow(sw, 2, 0)) {
+                if (sw->grow) return_err(MEMORY_ALLOCATION, MSG_ALLOC);
+                return_err(BUFFER_LIMIT, MSG_BUF_LIMIT);
+            }
+        }
+    }
+    if (!sw_write_byte(sw, open)) return false;
+    bot = sw->buf_end - ++sw->depth;
+    *bot = sw->state;
+    if (bot < sw->lim) sw->lim = bot;
+    sw->state = (u8)((sw->state & YYJSON_SW_STATE_PRETTY) |
+                     (open == '[' ? 0 : YYJSON_SW_STATE_OBJ));
+    return true;
+}
+
+bool yyjson_impl_sw_ctn_end_slow(yyjson_sw *sw, u8 close) {
+    u8 state, prev, obj;
+    if (!sw || sw_failed(sw)) return false;
+    if (unlikely(sw->depth == 0)) {
+        return_err(INVALID_PARAMETER, "not inside a container");
+    }
+    obj = close == '}' ? YYJSON_SW_STATE_OBJ : 0;
+    state = sw->state;
+    if (unlikely((state & YYJSON_SW_STATE_OBJ) != obj ||
+                 (obj && (state & YYJSON_SW_STATE_KEY)))) {
+        return_err(INVALID_PARAMETER, MSG_SW_STATE);
+    }
+    if ((state & YYJSON_SW_STATE_PRETTY) && (state & YYJSON_SW_STATE_DONE)) {
+        if (!sw_pretty_inline(sw, sw->depth - 1, false)) return false;
+    }
+    if (unlikely(sw->cur >= sw->lim) && sw->lim >= sw->win_end) {
+        if (!sw_reserve(sw, 1)) return false;
+    }
+    prev = *(sw->buf_end - sw->depth--);
+    *sw->cur++ = close;
+    if (sw->lim < sw->win_end) sw->lim++;
+    sw->state = (u8)((prev | YYJSON_SW_STATE_DONE) & ~YYJSON_SW_STATE_KEY);
+    return true;
+}
+
+/** Write `:` or `: ` after a key. */
+static_inline bool sw_write_colon(yyjson_sw *sw, bool pretty) {
+    if (pretty) {
+        if (likely((usize)(sw->lim - sw->cur) >= 2)) {
+            sw->cur[0] = ':';
+            sw->cur[1] = ' ';
+            sw->cur += 2;
+            return true;
+        }
+        return sw_write_byte(sw, ':') && sw_write_byte(sw, ' ');
+    }
+    return sw_write_byte(sw, ':');
+}
+
+bool yyjson_impl_sw_key_slow(yyjson_sw *sw, const char *key, usize len,
+                             bool plain) {
+    u8 state;
+    bool comma, pretty;
+    if (unlikely(!sw || sw_failed(sw))) return false;
+    if (unlikely(!key)) {
+        return_err(INVALID_PARAMETER, MSG_NULL("key"));
+    }
+    if (unlikely(len > USIZE_MAX - 4)) {
+        return_err(INVALID_PARAMETER, MSG_LARGE("len"));
+    }
+    state = sw->state;
+    if (unlikely(!(state & YYJSON_SW_STATE_OBJ) ||
+                 (state & YYJSON_SW_STATE_KEY))) {
+        return_err(INVALID_PARAMETER,
+            (state & YYJSON_SW_STATE_OBJ) ? "expected a value after key" :
+            MSG_NOT_OBJ);
+    }
+    if (unlikely(sw->flg & YYJSON_WRITE_ESCAPE_SLASHES)) plain = false;
+    comma = (state & YYJSON_SW_STATE_DONE) != 0;
+    pretty = (state & YYJSON_SW_STATE_PRETTY) != 0;
+    if (pretty) {
+        if (!sw_pretty_inline(sw, sw->depth, comma)) return false;
+    } else if (comma) {
+        if (!sw_write_byte(sw, ',')) return false;
+    }
+    if (plain && (usize)(sw->lim - sw->cur) >= len + 3 + (usize)pretty) {
+        u8 *dst = sw->cur;
+        *dst++ = '"';
+        byte_copy_fast(dst, key, len);
+        dst += len;
+        *dst++ = '"';
+        *dst++ = ':';
+        if (pretty) *dst++ = ' ';
+        sw->cur = dst;
+        sw->state = (u8)(state | YYJSON_SW_STATE_KEY);
+        return true;
+    }
+    if (!sw_write_str(sw, key, len, plain, pretty ? 2 : 1)) return false;
+    if (!sw_write_colon(sw, pretty)) return false;
+    sw->state |= YYJSON_SW_STATE_KEY;
+    return true;
+}
+
+bool yyjson_impl_sw_str_tail(yyjson_sw *sw, u8 *cur, const char *str,
+                             usize len) {
+    sw->cur = cur;
+    if (unlikely(!sw_write_str_rest(sw, str, len))) return false;
+    return yyjson_impl_sw_after_val(sw);
+}
+
+bool yyjson_impl_sw_str_slow(yyjson_sw *sw, const char *str, usize len,
+                             bool plain) {
+    if (unlikely(!sw || sw_failed(sw))) return false;
+    if (unlikely(!str)) {
+        return_err(INVALID_PARAMETER, MSG_NULL("str"));
+    }
+    if (unlikely(len > USIZE_MAX - 3)) {
+        return_err(INVALID_PARAMETER, MSG_LARGE("len"));
+    }
+    if (unlikely(!sw_before_val(sw))) return false;
+    if (unlikely(sw->flg & YYJSON_WRITE_ESCAPE_SLASHES)) plain = false;
+    if (plain && (usize)(sw->lim - sw->cur) >= len + 2) {
+        u8 *dst = sw->cur;
+        *dst++ = '"';
+        byte_copy_fast(dst, str, len);
+        dst[len] = '"';
+        sw->cur = dst + len + 1;
+        return yyjson_impl_sw_after_val(sw);
+    }
+    if (unlikely(!sw_write_str(sw, str, len, plain, 0))) return false;
+    return yyjson_impl_sw_after_val(sw);
+}
+
+bool yyjson_impl_sw_lit_slow(yyjson_sw *sw, const char *lit, usize len) {
+    if (unlikely(!sw || sw_failed(sw))) return false;
+    if (unlikely(!sw_before_val(sw) || !sw_write_bytes(sw, lit, len))) {
+        return false;
+    }
+    return yyjson_impl_sw_after_val(sw);
+}
+
+bool yyjson_impl_sw_kv_uint(yyjson_sw *sw, u8 *cur, u64 val) {
+    sw->cur = write_u64(val, cur);
+    sw->state |= YYJSON_SW_STATE_DONE;
+    return true;
+}
+
+bool yyjson_impl_sw_kv_sint(yyjson_sw *sw, u8 *cur, i64 val) {
+    sw->cur = sw_put_sint(cur, val);
+    sw->state |= YYJSON_SW_STATE_DONE;
+    return true;
+}
+
+bool yyjson_impl_sw_kv_real(yyjson_sw *sw, u8 *cur, f64 val) {
+    yyjson_val num;
+    u8 *end;
+    if (unlikely(sw_reject_inf_or_nan(sw, val))) {
+        return_err(NAN_OR_INF, MSG_NAN_INF);
+    }
+    unsafe_yyjson_set_real(&num, val);
+    end = write_num(cur, &num, sw->flg & ~YYJSON_WRITE_ALLOW_INF_AND_NAN);
+    if (unlikely(!end)) return_err(NAN_OR_INF, MSG_NAN_INF);
+    sw->cur = end;
+    sw->state |= YYJSON_SW_STATE_DONE;
+    return true;
+}
+
+bool yyjson_sw_write_uint(yyjson_sw *sw, u64 val) {
+    if (unlikely(!sw || sw_failed(sw))) return false;
+    if (unlikely(!sw_before_val(sw))) return false;
+    if (unlikely((usize)(sw->lim - sw->cur) < 20)) { /* max uint length */
+        yyjson_val num;
+        unsafe_yyjson_set_uint(&num, val);
+        return sw_write_num_slow(sw, num);
+    }
+    sw->cur = write_u64(val, sw->cur);
+    return yyjson_impl_sw_after_val(sw);
+}
+
+bool yyjson_sw_write_sint(yyjson_sw *sw, i64 val) {
+    if (unlikely(!sw || sw_failed(sw))) return false;
+    if (unlikely(!sw_before_val(sw))) return false;
+    if (unlikely((usize)(sw->lim - sw->cur) < 21)) { /* see sw_put_sint */
+        yyjson_val num;
+        unsafe_yyjson_set_sint(&num, val);
+        return sw_write_num_slow(sw, num);
+    }
+    sw->cur = sw_put_sint(sw->cur, val);
+    return yyjson_impl_sw_after_val(sw);
+}
+
+bool yyjson_sw_write_real(yyjson_sw *sw, f64 val) {
+    yyjson_val num;
+    if (unlikely(!sw || sw_failed(sw))) return false;
+    if (unlikely(sw_reject_inf_or_nan(sw, val))) {
+        return_err(NAN_OR_INF, MSG_NAN_INF);
+    }
+    unsafe_yyjson_set_real(&num, val);
+    return sw_write_num(sw, num);
+}
+
+bool yyjson_sw_write_num(yyjson_sw *sw, const yyjson_val *num) {
+    yyjson_val tmp;
+    yyjson_subtype subtype;
+    if (!sw || sw_failed(sw)) return false;
+    if (!num) return_err(INVALID_PARAMETER, MSG_NULL("num"));
+    if (unsafe_yyjson_get_type(num) != YYJSON_TYPE_NUM) {
+        if (unsafe_yyjson_get_type(num) == YYJSON_TYPE_RAW) {
+            return yyjson_sw_write_rawn(sw, unsafe_yyjson_get_raw(num),
+                                        unsafe_yyjson_get_len(num));
+        }
+        return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
+    }
+    tmp = *num;
+    subtype = unsafe_yyjson_get_subtype(&tmp);
+    if (subtype != YYJSON_SUBTYPE_UINT && subtype != YYJSON_SUBTYPE_SINT &&
+        subtype != YYJSON_SUBTYPE_REAL) {
+        return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
+    }
+    if (subtype == YYJSON_SUBTYPE_REAL) {
+        if (unlikely(sw_reject_inf_or_nan(sw, tmp.uni.f64))) {
+            return_err(NAN_OR_INF, MSG_NAN_INF);
+        }
+    }
+    return sw_write_num(sw, tmp);
+}
+
+bool yyjson_sw_write_scalar(yyjson_sw *sw, const yyjson_val *val) {
+    if (!sw || sw_failed(sw)) return false;
+    if (!val) return_err(INVALID_PARAMETER, MSG_NULL("val"));
+    switch (unsafe_yyjson_get_type(val)) {
+        case YYJSON_TYPE_NULL:
+            return yyjson_sw_write_null(sw);
+        case YYJSON_TYPE_BOOL:
+            return yyjson_sw_write_bool(sw, unsafe_yyjson_get_bool(val));
+        case YYJSON_TYPE_NUM:
+            return yyjson_sw_write_num(sw, val);
+        case YYJSON_TYPE_STR:
+            return yyjson_sw_write_strn(sw, unsafe_yyjson_get_str(val),
+                                        unsafe_yyjson_get_len(val));
+        case YYJSON_TYPE_RAW:
+            return yyjson_sw_write_rawn(sw, unsafe_yyjson_get_raw(val),
+                                        unsafe_yyjson_get_len(val));
+        default:
+            return_err(INVALID_VALUE_TYPE, MSG_VAL_TYPE);
+    }
+}
+
+bool yyjson_sw_write_rawn(yyjson_sw *sw, const char *raw, usize len) {
+    if (!sw || sw_failed(sw)) return false;
+    if (!raw) return_err(INVALID_PARAMETER, MSG_NULL("raw"));
+    if (!len) return_err(INVALID_PARAMETER, MSG_EMPTY("raw"));
+    if (!sw_before_val(sw) || !sw_write_bytes(sw, raw, len)) {
+        return false;
+    }
+    return yyjson_impl_sw_after_val(sw);
+}
+
+bool yyjson_sw_flush(yyjson_sw *sw) {
+    u8 *cur;
+    if (!sw || sw_failed(sw)) return false;
+    if (!sw->write) return true;
+    if (sw->cur < sw->hdr || sw->cur > sw->buf_end - sw->depth) {
+        return_err(INVALID_PARAMETER, MSG_SW_STATE);
+    }
+    for (cur = sw->hdr; cur < sw->cur;) {
+        usize len = yyjson_min((usize)(sw->cur - cur), sw->win_size);
+        if (!sw->write(sw->ctx, cur, len)) {
+            return_err(STREAMING_IO, MSG_WRITE);
+        }
+        cur += len;
+    }
+    sw->ofs += (u64)(sw->cur - sw->hdr);
+    sw->cur = sw->hdr;
+    return true;
+}
+
+bool yyjson_sw_doc_end(yyjson_sw *sw) {
+    if (!sw || sw_failed(sw)) return false;
+    if ((sw->state & YYJSON_SW_STATE_END) || sw->depth != 0 ||
+        !(sw->state & YYJSON_SW_STATE_DONE)) {
+        return_err(INVALID_PARAMETER, MSG_SW_STATE);
+    }
+    if (!sw_write_byte(sw, '\n')) return false;
+    sw->state = (u8)((sw->state | YYJSON_SW_STATE_DOC) & ~YYJSON_SW_STATE_DONE);
+    return true;
+}
+
+bool yyjson_sw_finish(yyjson_sw *sw) {
+    if (!sw || sw_failed(sw)) return false;
+    if (sw->state & YYJSON_SW_STATE_END) return true;
+    if (sw->depth != 0 ||
+        !(sw->state & (YYJSON_SW_STATE_DONE | YYJSON_SW_STATE_DOC))) {
+        return_err(INVALID_PARAMETER, sw->depth ?
+                   MSG_CTN_OPEN : "root value is not complete");
+    }
+    if ((sw->flg & YYJSON_WRITE_NEWLINE_AT_END) &&
+        (sw->state & YYJSON_SW_STATE_DONE) &&
+        !sw_write_byte(sw, '\n')) return false;
+    if (!yyjson_sw_flush(sw)) return false;
+    if (!sw->write) *sw->cur = '\0';
+    sw->state |= YYJSON_SW_STATE_END;
+    return true;
+}
+
+char *yyjson_sw_take(yyjson_sw *sw, usize *len) {
+    usize got;
+    if (!yyjson_sw_get_data(sw, &got) || !sw->own) {
+        if (len) *len = 0;
+        return NULL;
+    }
+    sw->ofs = (u64)got;
+    if (len) *len = got;
+    return (char *)sw_detach(sw);
+}
+
+#undef return_err
+#endif /* !YYJSON_DISABLE_STREAMING && !YYJSON_DISABLE_WRITER */

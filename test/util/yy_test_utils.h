@@ -37,8 +37,8 @@
 #   pragma GCC diagnostic ignored "-Wunused-parameter"
 #   pragma GCC diagnostic ignored "-Wunused-variable"
 #elif defined(_MSC_VER)
-#   pragma warning(disable:4101) /* unused-parameter */
-#   pragma warning(disable:4100) /* unused-variable */
+#   pragma warning(disable:4101) /* unused-variable */
+#   pragma warning(disable:4100) /* unused-parameter */
 #endif
 
 /* compiler builtin check (clang) */
@@ -256,7 +256,7 @@ f64 yy_rand_f64_range(f64 min, f64 max);
 
 
 
-/** Combine multiple component into a path, store the result to the buffer.
+/** Combine multiple components into a path, store the result to the buffer.
     The input parameter list should end with NULL.
     Return false if input is NULL. */
 #if yy_has_attribute(sentinel)
@@ -286,10 +286,10 @@ bool yy_path_get_ext(char *buf, const char *path);
 
 
 
-/** Returns whether a path exist. */
+/** Returns whether a path exists. */
 bool yy_path_exist(const char *path);
 
-/** Returns whether a path is directory. */
+/** Returns whether a path is a directory. */
 bool yy_path_is_dir(const char *path);
 
 
@@ -309,16 +309,16 @@ void yy_dir_free(char **names);
 /** Open a file pointer. */
 FILE *yy_file_open(const char *path, const char *mode);
 
-/** Read a file to memory, dat should be release with free(). */
+/** Read a file to memory, dat should be released with free(). */
 bool yy_file_read(const char *path, u8 **dat, usize *len);
 
-/** Read a file to memory with zero padding, dat should be release with free(). */
+/** Read a file to memory with zero padding, dat should be released with free(). */
 bool yy_file_read_with_padding(const char *path, u8 **dat, usize *len, usize padding);
 
-/** Write data to file, overwrite if exist. */
+/** Write data to a file, overwriting it if it exists. */
 bool yy_file_write(const char *path, u8 *dat, usize len);
 
-/** Delete a file, returns true if success. */
+/** Delete a file. Returns true on success. */
 bool yy_file_delete(const char *path);
 
 
@@ -351,7 +351,7 @@ bool yy_str_is_utf8(const char *str, size_t len);
  * Memory Buffer
  *============================================================================*/
 
-/** A memory buffer s*/
+/** A memory buffer. */
 typedef struct yy_buf {
     u8 *cur; /* cursor between hdr and end */
     u8 *hdr; /* head of the buffer */
@@ -396,13 +396,13 @@ void yy_dat_release(yy_dat *dat);
 void yy_dat_reset(yy_dat *dat);
 
 /** Read a line from data reader (NULL on end or error).
-    The cursor will moved to next line.
+    The cursor moves to the next line.
     The string is not null-terminated. */
 char *yy_dat_read_line(yy_dat *dat, usize *len);
 
 /** Read and copy a line from data reader (NULL on end or error).
-    The cursor will moved to next line.
-    The return value should be release with free(). */
+    The cursor moves to the next line.
+    The return value should be released with free(). */
 char *yy_dat_copy_line(yy_dat *dat, usize *len);
 
 
