@@ -897,6 +897,15 @@ static const yyjson_read_flag YYJSON_READ_ALLOW_UNQUOTED_KEY        = 1 << 13;
     except for LF and CR (non-standard). */
 static const yyjson_read_flag YYJSON_READ_ALLOW_UNESCAPED_CTRL      = 1 << 14;
 
+/** Allow raw strings enclosed in triple double quotes (non-standard).
+    The first subsequent triple double quote ends the string.
+    All content between the delimiters is preserved literally, including
+    whitespace, newlines, indentation, and backslashes. No escapes are decoded.
+    Applies to string values and object keys. UTF-8 validation still applies.
+    This flag is not included in `YYJSON_READ_JSON5`.
+    Supported by both the regular and incremental readers. */
+static const yyjson_read_flag YYJSON_READ_ALLOW_BLOCK_STR           = 1 << 15;
+
 /** Allow JSON5 format, see: [https://json5.org].
     This flag supports all JSON5 features with some additional extensions:
     - Accepts more escape sequences than JSON5 (e.g. `\a`, `\e`).
@@ -1098,8 +1107,11 @@ typedef struct yyjson_incr_state yyjson_incr_state;
  2. Call `yyjson_incr_read()` repeatedly.
  3. Call `yyjson_incr_free()` to free the state.
 
- Note: The incremental JSON reader only supports standard JSON.
- Flags for non-standard features (e.g. comments, trailing commas) are ignored.
+ Note: The incremental JSON reader supports standard JSON and
+ `YYJSON_READ_ALLOW_BLOCK_STR`. Other non-standard feature flags
+ (e.g. comments, trailing commas, invalid Unicode) are ignored.
+ With block strings enabled, an empty string at a chunk boundary may need
+ one more byte to distinguish it from a triple-quote opener.
 
  @param buf The JSON data, null-terminator is not required.
     If `buf` is NULL, returns NULL.

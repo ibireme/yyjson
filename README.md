@@ -1,3 +1,34 @@
+# PERSONAL FORK
+This is a personal fork of yyjson, and is probably not suitable for production
+I just really wanted a few small non-standard features.
+
+## Modifications
+
+- Added a `justfile` because I am lazy and can't be bothered to remember cmake commands
+- Added a `flake.nix` because I am a degenerate nix user that refuses to install packages globally
+- Added block quotes, a totally nonstandard feature but since I use the json to code generate
+  it's really handy to be able to do things like:
+  ```
+    {
+        public_members: """
+            inline void foo() const {
+                log("You get the idea");
+            };
+        """
+    }
+  ```
+
+> WARNING: I did this mostly with copy pasta and grep, and i didn't think very
+> hard about the unit tests so uhhh.... no warranty implied. 
+
+> WARNING: I did not test any of these changes on anything other than my own
+> coding computer so caveat emptor.
+
+> WARNING: I started doing like white space pattern matching preceeding the key
+> and removing that whitespace from each newline in the block quote to like ...
+> get proper indenting but my mind melted and I gave up so, maybe one day I'll
+> pay for claude tokens to do it for me or something like a modern programmer.
+> or i'll look at it again when it isn't 1am.
 
 # Introduction
 

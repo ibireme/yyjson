@@ -5214,13 +5214,87 @@ copy_utf8:
 #undef return_err
 }
 
+/** Read a raw string enclosed in triple double quotes. */
+static_noinline bool read_str_block(u8 **ptr, u8 *eof, yyjson_read_flag flg,
+                                    yyjson_val *val, const char **msg, u8 **con) {
+    u8 *hdr = *ptr + 3;
+    u8 *cur = (con && *con) ? *con : hdr;
+    (void)flg;
+
+    while (cur < eof) {
+        /* A partial closing delimiter must be retried with the next chunk. */
+        if (*cur == '"' && (usize)(eof - cur) < 3 &&
+            (cur + 1 == eof || cur[1] == '"')) {
+            break;
+        }
+        if (*cur == '"' && (usize)(eof - cur) >= 3 &&
+            cur[1] == '"' && cur[2] == '"') {
+            /* Raw content may need escaping when written as standard JSON. */
+            val->tag = ((u64)(cur - hdr) << YYJSON_TAG_BIT) | YYJSON_TYPE_STR;
+            val->uni.str = (const char *)hdr;
+            *cur = '\0';
+            *ptr = cur + 3;
+            if (con) *con = NULL;
+            return true;
+        }
+#if !YYJSON_DISABLE_UTF8_VALIDATION
+        if (*cur & 0x80) {
+            u32 tmp;
+            u32 uni = byte_load_4(cur);
+            if (is_utf8_seq2(uni)) {
+                cur += 2;
+                continue;
+            }
+            if (is_utf8_seq3(uni)) {
+                cur += 3;
+                continue;
+            }
+            if (is_utf8_seq4(uni)) {
+                cur += 4;
+                continue;
+            }
+            if (!has_allow(INVALID_UNICODE)) {
+                *ptr = cur;
+                *msg = MSG_ERR_UTF8;
+                if (con) *con = cur;
+                return false;
+            }
+        }
+#endif
+        cur++;
+    }
+    if (con) *con = cur;
+    *ptr = eof;
+    *msg = MSG_NOT_END;
+    return false;
+}
+
 static_inline bool read_str(u8 **ptr, u8 *eof, yyjson_read_flag flg,
                             yyjson_val *val, const char **msg) {
+    if (has_allow(BLOCK_STR) && (usize)(eof - *ptr) >= 3 &&
+        (*ptr)[1] == '"' && (*ptr)[2] == '"') {
+        return read_str_block(ptr, eof, flg, val, msg, NULL);
+    }
     return read_str_opt('\"', ptr, eof, flg, val, msg, NULL);
 }
 
 static_inline bool read_str_con(u8 **ptr, u8 *eof, yyjson_read_flag flg,
-                                yyjson_val *val, const char **msg, u8 **con) {
+                                yyjson_val *val, const char **msg, u8 **con,
+                                bool last) {
+    /* con[0..1] resume conventional strings; con[2] resumes block strings.
+       Do not inspect the opening bytes of a partially decoded normal string. */
+    if (has_allow(BLOCK_STR) && !con[0]) {
+        usize len = (usize)(eof - *ptr);
+        if (!last && len < 3 && (len == 1 || (*ptr)[1] == '"')) {
+            /* Wait to distinguish an empty string from a block opener. */
+            *ptr = eof;
+            *msg = MSG_NOT_END;
+            return false;
+        }
+        if (len >= 3 && (*ptr)[1] == '"' && (*ptr)[2] == '"') {
+            return read_str_block(ptr, eof, flg, val, msg, con + 2);
+        }
+    }
     return read_str_opt('\"', ptr, eof, flg, val, msg, con);
 }
 
@@ -6726,7 +6800,7 @@ struct yyjson_incr_state {
     yyjson_val *val_end; /* the end of allocated values */
     yyjson_val *val; /* current JSON value */
     yyjson_val *ctn; /* current container */
-    u8 *str_con[2]; /* string parser incremental state */
+    u8 *str_con[3]; /* conventional string state and block string position */
     u8 *raw_ptr; /* pending position for a deferred raw null-terminator */
     u8 raw_end[1]; /* dummy target for the first deferred null-terminator */
 };
@@ -6737,7 +6811,7 @@ yyjson_incr_state *yyjson_incr_new(char *buf, size_t buf_len,
     yyjson_incr_state *state = NULL;
     yyjson_alc alc = alc_ptr ? *alc_ptr : YYJSON_DEFAULT_ALC;
 
-    /* remove non-standard flags */
+    /* remove unsupported non-standard flags */
     flg &= ~YYJSON_READ_JSON5;
     flg &= ~YYJSON_READ_ALLOW_BOM;
     flg &= ~YYJSON_READ_ALLOW_INVALID_UNICODE;
@@ -6989,7 +7063,8 @@ doc_begin:
         goto fail_number;
     }
     if (*cur == '"') {
-        if (likely(read_str_con(&cur, end, flg, val, &msg, con))) goto doc_end;
+        if (likely(read_str_con(&cur, end, flg, val, &msg, con,
+                                len == state->buf_len))) goto doc_end;
         goto fail_string;
     }
     if (*cur == 't') {
@@ -7055,7 +7130,8 @@ arr_val_continue:
     if (*cur == '"') {
         val_incr();
         ctn_len++;
-        if (likely(read_str_con(&cur, end, flg, val, &msg, con)))
+        if (likely(read_str_con(&cur, end, flg, val, &msg, con,
+                                len == state->buf_len)))
             goto arr_val_end;
         goto fail_string;
     }
@@ -7156,7 +7232,8 @@ obj_key_continue:
     if (likely(*cur == '"')) {
         val_incr();
         ctn_len++;
-        if (likely(read_str_con(&cur, end, flg, val, &msg, con)))
+        if (likely(read_str_con(&cur, end, flg, val, &msg, con,
+                                len == state->buf_len)))
             goto obj_key_end;
         goto fail_string;
     }
@@ -7191,7 +7268,8 @@ obj_val_continue:
     if (*cur == '"') {
         val++;
         ctn_len++;
-        if (likely(read_str_con(&cur, end, flg, val, &msg, con)))
+        if (likely(read_str_con(&cur, end, flg, val, &msg, con,
+                                len == state->buf_len)))
             goto obj_val_end;
         goto fail_string;
     }

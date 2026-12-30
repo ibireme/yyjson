@@ -1266,6 +1266,347 @@ static void test_single_quoted_string(void) {
 
 
 /*==============================================================================
+ * MARK: - Block String
+ *============================================================================*/
+
+/// Incremental strings must match ordinary reading for every chunk size.
+static void validate_str_block_incr(const char *str, usize len, usize chunk,
+                                    yyjson_read_flag flg, yyjson_doc *expected) {
+#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_INCR_READER
+    for (int insitu = 0; insitu <= 1; insitu++) {
+        char *buf = malloc(len + YYJSON_PADDING_SIZE);
+        yy_assert(buf);
+        memcpy(buf, str, len);
+        memset(buf + len, 0, YYJSON_PADDING_SIZE);
+        yyjson_incr_state *state = yyjson_incr_new(buf, len,
+            flg | (insitu ? YYJSON_READ_INSITU : 0), NULL);
+        yy_assert(state);
+        yyjson_read_err err;
+        yyjson_doc *doc = NULL;
+        for (usize n = 0; n < len;) {
+            n += yy_min(chunk, len - n);
+            doc = yyjson_incr_read(state, n, &err);
+            if (doc) break;
+            yy_assert(err.code == YYJSON_READ_ERROR_MORE && err.pos == n);
+        }
+        yy_assert(doc && err.code == YYJSON_READ_SUCCESS);
+        yy_assert(yyjson_equals(yyjson_doc_get_root(doc),
+                               yyjson_doc_get_root(expected)));
+        yy_assert(yyjson_doc_get_read_size(doc) ==
+                  yyjson_doc_get_read_size(expected));
+#if !YYJSON_DISABLE_WRITER
+        if (yy_str_is_utf8(str, len)) {
+            usize json_len;
+            char *json = yyjson_write(doc, 0, &json_len);
+            yy_assert(json);
+            yyjson_doc *copy = yyjson_read(json, json_len, 0);
+            yy_assert(copy && yyjson_equals(yyjson_doc_get_root(copy),
+                                            yyjson_doc_get_root(expected)));
+            yyjson_doc_free(copy);
+            free(json);
+        }
+#endif
+        yyjson_incr_free(state);
+        yyjson_doc_free(doc);
+        free(buf);
+    }
+#endif
+}
+
+/// Block strings preserve their contents in every string position.
+static void validate_str_block(string_val str, yyjson_read_flag extra,
+                               bool valid) {
+#if !YYJSON_DISABLE_READER
+    const char *prefix[] = {
+        "", "[", "[\n  ", "{\"key\":", "{\n  \"key\":", "{", "{\n  "
+    };
+    const char *suffix[] = {
+        "", ",0]", ",\n  0\n]", ",\"next\":0}", ",\n  \"next\":0\n}",
+        ":0}", ":0\n}"
+    };
+    for (usize i = 0; i < sizeof(prefix) / sizeof(*prefix); i++) {
+        for (int insitu = 0; insitu <= 1; insitu++) {
+            usize prefix_len = strlen(prefix[i]);
+            usize suffix_len = strlen(suffix[i]);
+            usize len = prefix_len + 3 + str.len + 3 + suffix_len;
+            char *buf = malloc(len + YYJSON_PADDING_SIZE);
+            yy_assert(buf);
+            memcpy(buf, prefix[i], prefix_len);
+            memcpy(buf + prefix_len, "\"\"\"", 3);
+            memcpy(buf + prefix_len + 3, str.str, str.len);
+            memcpy(buf + prefix_len + 3 + str.len, "\"\"\"", 3);
+            memcpy(buf + prefix_len + 6 + str.len, suffix[i], suffix_len);
+            memset(buf + len, 0, YYJSON_PADDING_SIZE);
+
+            // Neither standard JSON nor JSON5 enables block strings.
+            yy_assert(!yyjson_read(buf, len, 0));
+            yy_assert(!yyjson_read(buf, len, YYJSON_READ_JSON5));
+
+            yyjson_read_flag flg = YYJSON_READ_ALLOW_BLOCK_STR | extra;
+            if (insitu) flg |= YYJSON_READ_INSITU;
+            yyjson_read_err err;
+            yyjson_doc *doc = yyjson_read_opts(buf, len, flg, NULL, &err);
+#if YYJSON_DISABLE_NON_STANDARD
+            yy_assert(!doc);
+#else
+            if (valid) {
+                yy_assert(doc && err.code == YYJSON_READ_SUCCESS);
+                yyjson_val *root = yyjson_doc_get_root(doc);
+                yyjson_val *val;
+                if (i == 0) {
+                    val = root;
+                } else if (i <= 2) {
+                    val = yyjson_arr_get_first(root);
+                } else if (i <= 4) {
+                    val = yyjson_obj_get(root, "key");
+                } else {
+                    yyjson_obj_iter iter = yyjson_obj_iter_with(root);
+                    val = yyjson_obj_iter_next(&iter);
+                }
+                yy_assert(yyjson_equals_strn(val, str.str, str.len));
+                yy_assert(yyjson_get_str(val)[str.len] == '\0');
+                if (!insitu && (YYJSON_DISABLE_UTF8_VALIDATION ||
+                                yy_str_is_utf8(str.str, str.len))) {
+                    for (usize chunk = 1; chunk <= len; chunk++) {
+                        validate_str_block_incr(buf, len, chunk, flg, doc);
+                    }
+                }
+#if !YYJSON_DISABLE_WRITER
+                if (yy_str_is_utf8(str.str, str.len)) {
+                    // Writing must escape raw content into ordinary JSON.
+                    usize json_len;
+                    char *json = yyjson_write(doc, 0, &json_len);
+                    yy_assert(json);
+                    yyjson_doc *copy = yyjson_read(json, json_len, 0);
+                    yy_assert(copy);
+                    yy_assert(yyjson_equals(root, yyjson_doc_get_root(copy)));
+                    yyjson_doc_free(copy);
+                    free(json);
+                }
+#endif
+            } else {
+                yy_assert(!doc && err.code == YYJSON_READ_ERROR_INVALID_STRING);
+            }
+#endif
+            yyjson_doc_free(doc);
+            free(buf);
+        }
+    }
+#endif
+}
+
+static void test_block_string(void) {
+    const char *strings[] = {
+        "",
+        "text",
+        "\n\n\n",
+        "\r\n \tfirst\r\n    second\t \r\n",
+        " \t\v\f\r\n ",
+        "\\n\\t\\u0041\\q\\",
+        "\"one\" and \"\"two\"\" end",
+        "\"leading quote",
+        "\"\"leading pair",
+        "é果😀",
+        "/* comment */ // literal\n{},:[]"
+    };
+    for (usize i = 0; i < sizeof(strings) / sizeof(*strings); i++) {
+        validate_str_block((string_val){ strings[i], strlen(strings[i]) },
+                           0, true);
+    }
+    validate_str_block((string_val){ "a\0b", 3 }, 0, true);
+    validate_str_block((string_val){ "\\n\\u0041", 8 },
+                       YYJSON_READ_JSON5, true);
+
+    const char *invalid[] = {
+        "\x80", "\xC0\xAF", "\xE0\x80\x80", "\xED\xA0\x80",
+        "\xF4\x90\x80\x80", "\xC2", "\xE2\x82", "\xF0\x9F\x98"
+    };
+    for (usize i = 0; i < sizeof(invalid) / sizeof(*invalid); i++) {
+        string_val str = { invalid[i], strlen(invalid[i]) };
+        validate_str_block(str, 0, YYJSON_DISABLE_UTF8_VALIDATION != 0);
+        validate_str_block(str, YYJSON_READ_ALLOW_INVALID_UNICODE, true);
+    }
+
+#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_NON_STANDARD
+    yyjson_read_flag flg = YYJSON_READ_ALLOW_BLOCK_STR;
+    const char *block = "\"\"\"\ntext \" and \"\" more\n\"\"\"";
+    usize len = strlen(block);
+    // Every incomplete closing delimiter must report an unterminated block.
+    for (int insitu = 0; insitu <= 1; insitu++) {
+        for (usize n = 3; n < len; n++) {
+            char *buf = malloc(n + YYJSON_PADDING_SIZE);
+            yy_assert(buf);
+            memcpy(buf, block, n);
+            memset(buf + n, 0, YYJSON_PADDING_SIZE);
+            yyjson_read_err err;
+            yyjson_doc *doc = yyjson_read_opts(buf, n,
+                flg | (insitu ? YYJSON_READ_INSITU : 0), NULL, &err);
+            yy_assert(!doc && err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
+            yy_assert(err.pos == n);
+            free(buf);
+        }
+    }
+    const char *bad[] = {
+        "\"\"\"\"", "\"\"\"\"\"", "\"\"\"abc\\", "\"\"\"\"\"\"\"",
+        "\"\"\"abc\"\"\"garbage", "[\"\"\"abc\"\"\"\"\"\"def\"\"\"]"
+    };
+    for (usize i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        yy_assert(!yyjson_read(bad[i], strlen(bad[i]), flg));
+    }
+
+    // The first closing delimiter wins, even when preceded by a backslash.
+    const char *stopped = "\"\"\"abc\\\"\"\"tail";
+    yyjson_doc *doc = yyjson_read(stopped, strlen(stopped),
+                                 flg | YYJSON_READ_STOP_WHEN_DONE);
+    yy_assert(doc && yyjson_equals_str(yyjson_doc_get_root(doc), "abc\\"));
+    yy_assert(yyjson_doc_get_read_size(doc) == 10);
+    yyjson_doc_free(doc);
+
+    // Ordinary quoted strings still decode JSON escapes.
+    doc = yyjson_read("\"\"", 2, flg);
+    yy_assert(doc && yyjson_equals_str(yyjson_doc_get_root(doc), ""));
+    yyjson_doc_free(doc);
+    doc = yyjson_read("\"a\\nb\"", 6, flg);
+    yy_assert(doc && yyjson_equals_str(yyjson_doc_get_root(doc), "a\nb"));
+    yyjson_doc_free(doc);
+
+    const char *obj = "{\n    key: \"\"\"\n\n\t text \r\n    \"\"\",\n}";
+    doc = yyjson_read(obj, strlen(obj), flg | YYJSON_READ_JSON5);
+    yy_assert(doc);
+    yy_assert(yyjson_equals_str(yyjson_obj_get(yyjson_doc_get_root(doc), "key"),
+                               "\n\n\t text \r\n    "));
+    yyjson_doc_free(doc);
+
+#endif
+}
+
+static void test_block_string_incr(void) {
+#if !YYJSON_DISABLE_READER && !YYJSON_DISABLE_INCR_READER
+    char block[] = "\"\"\"abc\"\"\"";
+    // The extension still requires its flag and non-standard support.
+    for (int enabled = 0; enabled <= 1; enabled++) {
+        yyjson_incr_state *state = yyjson_incr_new(block, sizeof(block) - 1,
+            enabled ? YYJSON_READ_ALLOW_BLOCK_STR : 0, NULL);
+        yy_assert(state);
+        yyjson_read_err err;
+        yyjson_doc *doc = yyjson_incr_read(state, sizeof(block) - 1, &err);
+        if (enabled && !YYJSON_DISABLE_NON_STANDARD) {
+            yy_assert(doc && yyjson_equals_str(yyjson_doc_get_root(doc), "abc"));
+        } else {
+            yy_assert(!doc && err.code != YYJSON_READ_SUCCESS);
+        }
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+    }
+
+#if !YYJSON_DISABLE_NON_STANDARD
+    yyjson_read_flag flg = YYJSON_READ_ALLOW_BLOCK_STR;
+    const char *strings[] = {
+        "\"\"",
+        "\"\" ",
+        "\"\\\"\\\"abc\\n\\u679C\"",
+        "[\"\",\"\\\"\\\"abc\", \"\"\"raw\\n\"\"\", \"\\n\", \"\"\"\"\"\"]",
+        "{\"\\\"\\\"key\":\"\"\"value\"\"\",\"\"\"block\"\"\":\"\\u679C\"}",
+        "{\n  \"outer\": [\"\"\"é果😀\r\n\"\"\", {\"\"\"key\"\"\":\"\"}]\n}"
+    };
+    for (usize i = 0; i < sizeof(strings) / sizeof(*strings); i++) {
+        usize len = strlen(strings[i]);
+        yyjson_doc *expected = yyjson_read(strings[i], len, flg);
+        yy_assert(expected);
+        for (usize chunk = 1; chunk <= len; chunk++) {
+            validate_str_block_incr(strings[i], len, chunk, flg, expected);
+        }
+        yyjson_doc_free(expected);
+    }
+
+    const char *stopped[] = { "\"\"\"abc\\\"\"\"tail", "\"\" trailing" };
+    for (usize i = 0; i < sizeof(stopped) / sizeof(*stopped); i++) {
+        usize len = strlen(stopped[i]);
+        yyjson_read_flag stop_flg = flg | YYJSON_READ_STOP_WHEN_DONE;
+        yyjson_doc *expected = yyjson_read(stopped[i], len, stop_flg);
+        yy_assert(expected);
+        for (usize chunk = 1; chunk <= len; chunk++) {
+            validate_str_block_incr(stopped[i], len, chunk, stop_flg, expected);
+        }
+        yyjson_doc_free(expected);
+    }
+
+    struct {
+        const char *str;
+        yyjson_read_code code;
+        usize pos;
+    } bad[] = {
+        { "\"", YYJSON_READ_ERROR_UNEXPECTED_END, 1 },
+        { "\"\"\"", YYJSON_READ_ERROR_UNEXPECTED_END, 3 },
+        { "\"\"\"\"", YYJSON_READ_ERROR_UNEXPECTED_END, 4 },
+        { "\"\"\"\"\"", YYJSON_READ_ERROR_UNEXPECTED_END, 5 },
+        { "\"\"\"abc", YYJSON_READ_ERROR_UNEXPECTED_END, 6 },
+        { "\"\"\"abc\"", YYJSON_READ_ERROR_UNEXPECTED_END, 7 },
+        { "\"\"\"abc\"\"", YYJSON_READ_ERROR_UNEXPECTED_END, 8 },
+        { "\"\"\"abc\\", YYJSON_READ_ERROR_UNEXPECTED_END, 7 },
+        { "\"\"\"\"\"\"\"", YYJSON_READ_ERROR_UNEXPECTED_CONTENT, 6 },
+        { "\"\"\"abc\"\"\"tail", YYJSON_READ_ERROR_UNEXPECTED_CONTENT, 9 },
+#if !YYJSON_DISABLE_UTF8_VALIDATION
+        { "\"\"\"a\x80\"\"\"", YYJSON_READ_ERROR_INVALID_STRING, 4 },
+        { "\"\"\"a\xC0\xAF\"\"\"", YYJSON_READ_ERROR_INVALID_STRING, 4 },
+        { "\"\"\"a\xED\xA0\x80\"\"\"", YYJSON_READ_ERROR_INVALID_STRING, 4 },
+        { "\"\"\"a\xF4\x90\x80\x80\"\"\"", YYJSON_READ_ERROR_INVALID_STRING, 4 },
+        { "\"\"\"a\xE2\x82", YYJSON_READ_ERROR_UNEXPECTED_END, 6 },
+        { "\"\"\"a\xF0\x9F\x98", YYJSON_READ_ERROR_UNEXPECTED_END, 7 },
+#endif
+    };
+    for (usize i = 0; i < sizeof(bad) / sizeof(*bad); i++) {
+        usize len = strlen(bad[i].str);
+        for (usize chunk = 1; chunk <= len; chunk++) {
+            for (int insitu = 0; insitu <= 1; insitu++) {
+                char *buf = malloc(len + YYJSON_PADDING_SIZE);
+                yy_assert(buf);
+                memcpy(buf, bad[i].str, len);
+                memset(buf + len, 0, YYJSON_PADDING_SIZE);
+                // Invalid Unicode remains unsupported by incremental reading.
+                yyjson_incr_state *state = yyjson_incr_new(buf, len,
+                    flg | YYJSON_READ_ALLOW_INVALID_UNICODE |
+                    (insitu ? YYJSON_READ_INSITU : 0), NULL);
+                yy_assert(state);
+                yyjson_read_err err;
+                for (usize n = 0; n < len;) {
+                    n += yy_min(chunk, len - n);
+                    yyjson_doc *doc = yyjson_incr_read(state, n, &err);
+                    yy_assert(!doc);
+                    if (err.code != YYJSON_READ_ERROR_MORE) break;
+                    yy_assert(err.pos == n);
+                }
+                yy_assert(err.code == bad[i].code && err.pos == bad[i].pos);
+                yyjson_incr_free(state);
+                free(buf);
+            }
+        }
+    }
+
+    // Exercise many resumptions in a long block with quote pairs and UTF-8.
+    const char pattern[] = "x\"\"\\\r\né果😀";
+    usize pattern_len = sizeof(pattern) - 1;
+    usize count = 4096;
+    usize len = 6 + count * pattern_len;
+    char *long_str = malloc(len);
+    yy_assert(long_str);
+    memcpy(long_str, "\"\"\"", 3);
+    for (usize i = 0; i < count; i++) {
+        memcpy(long_str + 3 + i * pattern_len, pattern, pattern_len);
+    }
+    memcpy(long_str + len - 3, "\"\"\"", 3);
+    yyjson_doc *expected = yyjson_read(long_str, len, flg);
+    yy_assert(expected);
+    validate_str_block_incr(long_str, len, 1, flg, expected);
+    yyjson_doc_free(expected);
+    free(long_str);
+#endif
+#endif
+}
+
+
+
+/*==============================================================================
  * MARK: - Unquoted Key
  *============================================================================*/
 
@@ -1521,6 +1862,8 @@ yy_test_case(test_string) {
     test_extended_escape();
     test_unescaped_ctrl();
     test_single_quoted_string();
+    test_block_string();
+    test_block_string_incr();
     test_unquoted_key();
     test_invalid_unicode_write();
 }
