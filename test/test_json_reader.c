@@ -1091,9 +1091,65 @@ static void test_incr_skipped_whitespace(void) {
     }
 }
 
+/* Whitespace skipped before a value/key must stay skipped even when the
+   following token itself is split across chunks. */
+static void test_incr_skipped_whitespace_before_token(void) {
+    const char *cases[4][2] = {
+        {"[", "\"abcdef\"]"},
+        {"{", "\"key\":1}"},
+        {"{\"a\":", "\"abcdef\"}"},
+        {"[", "123456]"}
+    };
+    usize i;
+    for (i = 0; i < 4; i++) {
+        usize pre = strlen(cases[i][0]);
+        usize suf = strlen(cases[i][1]);
+        usize cap = pre + 32 + suf + 1 + YYJSON_PADDING_SIZE;
+        char *buf = malloc(cap);
+        yyjson_read_err err;
+        yyjson_incr_state *state;
+        yyjson_doc *doc;
+        yyjson_val *root;
+        yy_assert(buf != NULL);
+        memset(buf, 0, cap);
+        sprintf(buf, "%s%32s%s", cases[i][0], "", cases[i][1]);
+        usize len = strlen(buf);
+
+        state = yyjson_incr_new(buf, len, YYJSON_READ_INSITU, NULL);
+        yy_assert(state != NULL);
+        doc = yyjson_incr_read(state, pre + 32 + 1, &err);
+        yy_assertf(!doc && err.code == YYJSON_READ_ERROR_MORE,
+                   "case %zu should need more data\n", i);
+        /* fails if the already-skipped whitespace is scanned again */
+        memset(buf + pre, 'X', 32);
+        memset(&err, 0, sizeof(err));
+        doc = yyjson_incr_read(state, len, &err);
+        yy_assertf(doc != NULL, "case %zu: %s\n", i,
+                   err.msg ? err.msg : "unexpected failure");
+        root = yyjson_doc_get_root(doc);
+        if (i == 0) {
+            yyjson_val *v = yyjson_arr_get(root, 0);
+            yy_assert(yyjson_equals_str(v, "abcdef"));
+        } else if (i == 1) {
+            yyjson_val *v = yyjson_obj_get(root, "key");
+            yy_assert(yyjson_get_sint(v) == 1);
+        } else if (i == 2) {
+            yyjson_val *v = yyjson_obj_get(root, "a");
+            yy_assert(yyjson_equals_str(v, "abcdef"));
+        } else {
+            yyjson_val *v = yyjson_arr_get(root, 0);
+            yy_assert(yyjson_get_sint(v) == 123456);
+        }
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+        free(buf);
+    }
+}
+
 // yyjson incremental with insitu
 static void test_json_incremental(void) {
     test_incr_skipped_whitespace();
+    test_incr_skipped_whitespace_before_token();
     test_incr_split_utf8();
     test_incr_raw_number_terminator();
     test_incr_root_number_truncation();

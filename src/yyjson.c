@@ -7085,8 +7085,7 @@ arr_val_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
-        if (unlikely(cur >= end)) goto arr_val_begin; /* save position */
-        goto arr_val_continue;
+        goto arr_val_begin; /* save position after whitespace */
     }
     goto fail_character_val;
 
@@ -7168,8 +7167,7 @@ obj_key_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
-        if (unlikely(cur >= end)) goto obj_key_begin; /* save position */
-        goto obj_key_continue;
+        goto obj_key_begin; /* save position after whitespace */
     }
     goto fail_character_obj_key;
 
@@ -7229,8 +7227,7 @@ obj_val_continue:
     }
     if (char_is_space(*cur)) {
         while (char_is_space(*++cur));
-        if (unlikely(cur >= end)) goto obj_val_begin; /* save position */
-        goto obj_val_continue;
+        goto obj_val_begin; /* save position after whitespace */
     }
     goto fail_character_val;
 
