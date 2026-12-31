@@ -3554,14 +3554,15 @@ static_noinline bool read_num_raw(u8 **ptr, u8 **pre, yyjson_read_flag flg,
                 cur++;
                 continue;
             }
-            if (*cur == '.' && char_is_digit(cur[1])) { /* e.g. '.123' */
-                goto read_double;
+            if (*cur == '.') {
+                if (char_is_digit(cur[1])) goto read_double;
+                return_err(cur + 1, "no digit after decimal point");
             }
         }
         if (has_allow(INF_AND_NAN)) {
             if (read_inf_or_nan(ptr, pre, flg, val)) return true;
         }
-        return_err(cur, "no digit after sign");
+        return_err(cur, "expected a digit");
     }
 
     /* read integral part */
@@ -3593,14 +3594,17 @@ read_double:
                 return_err(cur, "no digit after decimal point");
             }
         }
-        while (char_is_digit(*cur)) cur++;
+        while (true) repeat4({
+            if (char_is_digit(*cur)) cur++;
+            else break;
+        })
     }
 
     /* read exponent part */
     if (char_is_exp(*cur)) {
         cur += 1 + char_is_sign(cur[1]);
         if (!char_is_digit(*cur)) {
-            return_err(cur, "no digit after exponent sign");
+            return_err(cur, "no digit after exponent");
         }
         while (char_is_digit(*cur)) cur++;
     }
@@ -3724,6 +3728,22 @@ static_noinline bool skip_trivia(u8 **ptr, u8 *eof, yyjson_read_flag flg) {
 }
 
 /**
+ Skip trivia before an array value or object key.
+ If a trailing comma is not allowed, return false with `*ptr` at the comma.
+ */
+static_noinline bool skip_trivia_item(u8 **ptr, u8 *eof, yyjson_read_flag flg,
+                                      u8 end) {
+    u8 *cur = *ptr;
+    if (!skip_trivia(ptr, eof, flg)) return false;
+    if (**ptr != end || has_allow(TRAILING_COMMAS)) return true;
+    /* only ordinary whitespace separates cur from the opener or comma */
+    while (char_is_space(cur[-1])) cur--;
+    if (cur[-1] != ',') return true;
+    *ptr = cur - 1;
+    return false;
+}
+
+/**
  Check truncated UTF-8 character.
  Return true if `cur` starts a valid UTF-8 sequence that is truncated.
  */
@@ -3762,122 +3782,135 @@ static bool is_truncated_utf8(const u8 *cur, const u8 *eof) {
     return false;
 }
 
-/**
- Check truncated string.
- Returns true if `cur` matches `str` but is truncated.
- The `str` should be lowercase ASCII letters.
- */
-static bool is_truncated_str(u8 *cur, u8 *eof, const char *str,
+/** Check for an incomplete literal. `str` must be lowercase ASCII. */
+static bool is_truncated_str(const u8 *cur, usize len, const char *str,
                              bool case_sensitive) {
-    usize len = strlen(str);
-    if (cur + len <= eof || eof <= cur) return false;
-    if (case_sensitive) {
-        return memcmp(cur, str, (usize)(eof - cur)) == 0;
-    }
-    for (; cur < eof; cur++, str++) {
-        if (char_to_lower(*cur) != *(const u8 *)str) return false;
+    usize i;
+    if (len >= strlen(str)) return false;
+    if (case_sensitive) return memcmp(cur, str, len) == 0;
+    for (i = 0; i < len; i++) {
+        if (char_to_lower(cur[i]) != (u8)str[i]) return false;
     }
     return true;
 }
 
 /**
- Check truncated JSON on parsing errors.
- Returns true if the input is valid but truncated.
+ Check if a parse error may be caused by incomplete input.
+ Returns true for truncated valid input. Full parser context is not kept here,
+ so some invalid endings (such as `[1 In` with `INF_AND_NAN`) also return true.
  */
 static_noinline bool is_truncated_end(u8 *hdr, u8 *cur, u8 *eof,
                                       yyjson_read_code code,
                                       yyjson_read_flag flg) {
+    usize len;
     if (code == YYJSON_READ_ERROR_MEMORY_ALLOCATION ||
-        code == YYJSON_READ_ERROR_DEPTH) {
+        code == YYJSON_READ_ERROR_DEPTH ||
+        code == YYJSON_READ_ERROR_EMPTY_CONTENT ||
+        code == YYJSON_READ_ERROR_JSON_STRUCTURE) {
         return false;
     }
     if (cur >= eof) return true;
+    len = (usize)(eof - cur);
+
+    /* truncated literal: true, false, null */
     if (code == YYJSON_READ_ERROR_LITERAL) {
-        if (is_truncated_str(cur, eof, "true", true) ||
-            is_truncated_str(cur, eof, "false", true) ||
-            is_truncated_str(cur, eof, "null", true)) {
+        if (is_truncated_str(cur, len, "true", true) ||
+            is_truncated_str(cur, len, "false", true) ||
+            is_truncated_str(cur, len, "null", true)) {
             return true;
         }
     }
-    if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER ||
-        code == YYJSON_READ_ERROR_INVALID_NUMBER ||
-        code == YYJSON_READ_ERROR_LITERAL) {
-        if (has_allow(INF_AND_NAN)) {
-            if (*cur == '-') cur++;
-            if (is_truncated_str(cur, eof, "infinity", false) ||
-                is_truncated_str(cur, eof, "nan", false)) {
-                return true;
-            }
-        }
-    }
-    if (code == YYJSON_READ_ERROR_UNEXPECTED_CONTENT) {
-        if (has_allow(INF_AND_NAN)) {
-            if (hdr + 3 <= cur &&
-                is_truncated_str(cur - 3, eof, "infinity", false)) {
-                return true; /* e.g. infin would be read as inf + in */
-            }
-        }
-    }
-    if (code == YYJSON_READ_ERROR_INVALID_STRING) {
-        usize len = (usize)(eof - cur);
 
-        /* unicode escape sequence */
-        if (*cur == '\\') {
-            if (len == 1) return true;
-            if (len <= 5) {
-                if (*++cur != 'u') return false;
-                for (++cur; cur < eof; cur++) {
-                    if (!char_is_hex(*cur)) return false;
-                }
-                return true;
-            } else if (len <= 11) {
-                /* incomplete surrogate pair? */
-                u16 hi;
-                if (*++cur != 'u') return false;
-                if (!hex_load_4(++cur, &hi)) return false;
-                if ((hi & 0xFC00) != 0xD800) return false;
-                cur += 4;
-                if (cur >= eof) return true;
-                /* valid low surrogate is DC00...DFFF */
-                if (*cur != '\\') return false;
-                if (++cur >= eof) return true;
-                if (*cur != 'u') return false;
-                if (++cur >= eof) return true;
-                if (*cur != 'd' && *cur != 'D') return false;
-                if (++cur >= eof) return true;
-                if ((*cur < 'c' || *cur > 'f') && (*cur < 'C' || *cur > 'F'))
-                    return false;
-                if (++cur >= eof) return true;
-                if (!char_is_hex(*cur)) return false;
-                return true;
-            }
+    /* truncated inf/nan (exclude exponent sign such as 1e-In) */
+    if (has_allow(INF_AND_NAN) &&
+        (code == YYJSON_READ_ERROR_LITERAL ||
+         code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER ||
+         (code == YYJSON_READ_ERROR_INVALID_NUMBER &&
+          cur > hdr && char_is_sign(cur[-1]) &&
+          (cur == hdr + 1 || !char_is_exp(cur[-2]))))) {
+        if (is_truncated_str(cur, len, "infinity", false) ||
+            is_truncated_str(cur, len, "nan", false)) {
+            return true;
+        }
+    }
+
+    /* truncated overflowing number that a negative exponent may recover */
+    if (code == YYJSON_READ_ERROR_INVALID_NUMBER) {
+        if (len <= F64_MAX_DEC_EXP) return false;
+        /* reject mid-number errors (after sign, dot, exp, or 0x) */
+        if (cur > hdr && (char_is_sign(cur[-1]) || char_is_fp(cur[-1]) ||
+                          char_to_lower(cur[-1]) == 'x')) {
             return false;
         }
+        if (*cur == '-' || (*cur == '+' && has_allow(EXT_NUMBER))) cur++;
+        if (!char_is_nonzero(*cur)) return false;
+        while (char_is_digit(*cur)) cur++;
+        if (*cur == '.') {
+            cur++;
+            while (char_is_digit(*cur)) cur++;
+        }
+        if (char_is_exp(*cur) && cur[1] == '-') {
+            cur += 2;
+            while (char_is_digit(*cur)) cur++;
+        }
+        return cur == eof;
+    }
 
-        /* 2 to 4 bytes UTF-8 */
-        if (is_truncated_utf8(cur, eof)) {
+    /* truncated escape sequence or UTF-8 character in string */
+    if (code == YYJSON_READ_ERROR_INVALID_STRING) {
+        u16 hi;
+        if (*cur != '\\') return is_truncated_utf8(cur, eof);
+        if (len == 1) return true;
+        /* \xNN escape */
+        if (cur[1] == 'x' && has_allow(EXT_ESCAPE)) {
+            return len == 2 || (len == 3 && char_is_hex(cur[2]));
+        }
+        if (cur[1] != 'u' || len >= 12) return false;
+        /* \uXXXX escape (reject lone low surrogate \uDC00...\uDFFF) */
+        if (len < 6) {
+            if (len >= 4 && char_to_lower(cur[2]) == 'd' &&
+                hex_conv_table[cur[3]] >= 12) {
+                return false;
+            }
+            for (cur += 2; cur < eof; cur++) {
+                if (!char_is_hex(*cur)) return false;
+            }
             return true;
+        }
+        /* surrogate pair: \uD800...\uDBFF + \uDC00...\uDFFF */
+        if (!hex_load_4(cur + 2, &hi) || (hi & 0xFC00) != 0xD800) return false;
+        if (len >= 7 && cur[6] != '\\') return false;
+        if (len >= 8 && cur[7] != 'u') return false;
+        if (len >= 9 && char_to_lower(cur[8]) != 'd') return false;
+        if (len >= 10 && (char_to_lower(cur[9]) < 'c' ||
+                          char_to_lower(cur[9]) > 'f')) {
+            return false;
+        }
+        return len < 11 || char_is_hex(cur[10]);
+    }
+
+    /* truncated comment start, UTF-8 BOM, or multi-byte extended whitespace */
+    if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER ||
+        code == YYJSON_READ_ERROR_UNEXPECTED_CONTENT) {
+        if (len == 1 && *cur == '/' && has_allow(COMMENTS)) return true;
+        if (cur == hdr && len < 3 && has_allow(BOM) &&
+            !memcmp(cur, "\xEF\xBB\xBF", len)) {
+            return true;
+        }
+        if (has_allow(EXT_WHITESPACE) && char_is_space_ext(*cur)) {
+            if (len == 1) return *cur >= 0x80;
+            if (len == 2) {
+                return byte_match_2(cur, "\xE1\x9A") ||
+                       byte_match_2(cur, "\xE2\x80") ||
+                       byte_match_2(cur, "\xE2\x81") ||
+                       byte_match_2(cur, "\xE3\x80") ||
+                       byte_match_2(cur, "\xEF\xBB");
+            }
         }
     }
-    if (has_allow(COMMENTS)) {
-        if (code == YYJSON_READ_ERROR_INVALID_COMMENT) {
-            /* unclosed multiline comment */
-            return true;
-        }
-        if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER &&
-            *cur == '/' && cur + 1 == eof) {
-            /* truncated beginning of comment */
-            return true;
-        }
-    }
-    if (code == YYJSON_READ_ERROR_UNEXPECTED_CHARACTER && has_allow(BOM)) {
-        /* truncated UTF-8 BOM */
-        usize len = (usize)(eof - cur);
-        if (cur == hdr && len < 3 && !memcmp(hdr, "\xEF\xBB\xBF", len)) {
-            return true;
-        }
-    }
-    return false;
+
+    /* unclosed multiline comment */
+    return code == YYJSON_READ_ERROR_INVALID_COMMENT && has_allow(COMMENTS);
 }
 
 
@@ -4241,14 +4274,15 @@ static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
                     cur++;
                     continue;
                 }
-                if (*cur == '.' && char_is_digit(cur[1])) { /* e.g. '.123' */
-                    goto leading_dot;
+                if (*cur == '.') {
+                    if (char_is_digit(cur[1])) goto leading_dot;
+                    return_err(cur + 1, "no digit after decimal point");
                 }
             }
             if (has_allow(INF_AND_NAN)) {
                 if (read_inf_or_nan(ptr, pre, flg, val)) return true;
             }
-            return_err(cur, "no digit after sign");
+            return_err(cur, "expected a digit");
         }
         /* begin with 0 */
         if (likely(!char_is_digit_or_fp(*++cur))) {
@@ -4279,7 +4313,7 @@ leading_dot:
         if (unlikely(char_is_exp(*cur))) { /* 0 with any exponent is still 0 */
             cur += (usize)1 + char_is_sign(cur[1]);
             if (unlikely(!char_is_digit(*cur))) {
-                return_err(cur, "no digit after exponent sign");
+                return_err(cur, "no digit after exponent");
             }
             while (char_is_digit(*++cur));
         }
@@ -4447,7 +4481,7 @@ digi_exp_more:
     exp_sign = (*++cur == '-');
     cur += char_is_sign(*cur);
     if (unlikely(!char_is_digit(*cur))) {
-        return_err(cur, "no digit after exponent sign");
+        return_err(cur, "no digit after exponent");
     }
     while (*cur == '0') cur++;
 
@@ -4732,14 +4766,15 @@ static_inline bool read_num(u8 **ptr, u8 **pre, yyjson_read_flag flg,
                 sig = (u8)(*cur - '0');
                 continue;
             }
-            if (*cur == '.' && char_is_num(cur[1])) { /* no integer part */
-                goto read_double; /* e.g. '.123' */
+            if (*cur == '.') {
+                if (char_is_digit(cur[1])) goto read_double;
+                return_err(cur + 1, "no digit after decimal point");
             }
         }
         if (has_allow(INF_AND_NAN)) {
             if (read_inf_or_nan(ptr, pre, flg, val)) return true;
         }
-        return_err(cur, "no digit after sign");
+        return_err(cur, "expected a digit");
     }
     if (*cur == '0') {
         cur++;
@@ -4816,7 +4851,7 @@ read_double:
         /* skip exponent part */
         cur += 1 + char_is_sign(cur[1]);
         if (!char_is_digit(*cur)) {
-            return_err(cur, "no digit after exponent sign");
+            return_err(cur, "no digit after exponent");
         }
         cur++;
         while (char_is_digit(*cur)) cur++;
@@ -4913,13 +4948,13 @@ static_inline bool read_uni_esc(u8 **src_ptr, u8 **dst_ptr, const char **msg) {
     } else {
         /* a non-BMP character, represented as a surrogate pair */
         if (unlikely((hi & 0xFC00) != 0xD800)) {
-            return_err(src - 6, "invalid high surrogate in string");
+            return_err(src - 6, "unexpected low surrogate in string");
         }
         if (unlikely(!byte_match_2(src, "\\u"))) {
             return_err(src - 6, "no low surrogate in string");
         }
         if (unlikely(!hex_load_4(src + 2, &lo))) {
-            return_err(src - 6, "invalid escape in string");
+            return_err(src - 6, MSG_STR_ESC);
         }
         if (unlikely((lo & 0xFC00) != 0xDC00)) {
             return_err(src - 6, "invalid low surrogate in string");
@@ -5379,7 +5414,7 @@ copy_escape:
         if (!read_uni_esc(&src, &dst, msg)) return_err(src, *msg);
     } else {
         if (!char_is_id_next(*src)) return_suc(dst, src);
-        return_err(src, "unexpected character in key");
+        return_err(src, "invalid escape in unquoted key");
     }
 
 copy_ascii:
@@ -5451,11 +5486,7 @@ copy_utf8:
  * state transitions.
  *============================================================================*/
 
-/** Read single value JSON document. */
-static_noinline yyjson_doc *read_root_single(u8 *hdr, u8 *cur, u8 *eof,
-                                             yyjson_alc alc,
-                                             yyjson_read_flag flg,
-                                             yyjson_read_err *err) {
+/* Shared error return macro for read_root_{single,minify,pretty}. */
 #define return_err(_pos, _code, _msg) do { \
     if (is_truncated_end(hdr, _pos, eof, YYJSON_READ_ERROR_##_code, flg)) { \
         err->pos = (usize)(eof - hdr); \
@@ -5470,6 +5501,11 @@ static_noinline yyjson_doc *read_root_single(u8 *hdr, u8 *cur, u8 *eof,
     return NULL; \
 } while (false)
 
+/** Read single value JSON document. */
+static_noinline yyjson_doc *read_root_single(u8 *hdr, u8 *cur, u8 *eof,
+                                             yyjson_alc alc,
+                                             yyjson_read_flag flg,
+                                             yyjson_read_err *err) {
     usize hdr_len; /* value count used by doc */
     usize alc_num; /* value count capacity */
     yyjson_val *val_hdr; /* the head of allocated values */
@@ -5551,9 +5587,6 @@ fail_literal_null:  return_err(cur, LITERAL, MSG_CHAR_N);
 fail_character:     return_err(cur, UNEXPECTED_CHARACTER, MSG_CHAR);
 fail_comment:       return_err(cur, INVALID_COMMENT, MSG_COMMENT);
 fail_garbage:       return_err(cur, UNEXPECTED_CONTENT, MSG_GARBAGE);
-fail_depth:         return_err(cur, DEPTH, MSG_DEPTH);
-
-#undef return_err
 }
 
 /** Read JSON document (accept all style, but optimized for minify). */
@@ -5561,20 +5594,6 @@ static_inline yyjson_doc *read_root_minify(u8 *hdr, u8 *cur, u8 *eof,
                                            yyjson_alc alc,
                                            yyjson_read_flag flg,
                                            yyjson_read_err *err) {
-#define return_err(_pos, _code, _msg) do { \
-    if (is_truncated_end(hdr, _pos, eof, YYJSON_READ_ERROR_##_code, flg)) { \
-        err->pos = (usize)(eof - hdr); \
-        err->code = YYJSON_READ_ERROR_UNEXPECTED_END; \
-        err->msg = MSG_NOT_END; \
-    } else { \
-        err->pos = (usize)(_pos - hdr); \
-        err->code = YYJSON_READ_ERROR_##_code; \
-        err->msg = _msg; \
-    } \
-    if (val_hdr) alc.free(alc.ctx, val_hdr); \
-    return NULL; \
-} while (false)
-
 #define val_incr() do { \
     val++; \
     if (unlikely(val >= val_end)) { \
@@ -5726,8 +5745,9 @@ arr_val_begin:
         goto fail_string;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto arr_val_begin;
+        if (skip_trivia_item(&cur, eof, flg, ']')) goto arr_val_begin;
         if (cur == eof) goto fail_comment;
+        if (*cur == ',') goto fail_trailing_comma;
     }
     goto fail_character_val;
 
@@ -5815,8 +5835,9 @@ obj_key_begin:
     /* skip trivia before reading an unquoted key: the lead byte of a
        non-ASCII whitespace (e.g. U+00A0) is also an identifier start */
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto obj_key_begin;
+        if (skip_trivia_item(&cur, eof, flg, '}')) goto obj_key_begin;
         if (cur == eof) goto fail_comment;
+        if (*cur == ',') goto fail_trailing_comma;
     }
     if (has_allow(UNQUOTED_KEY) && char_is_id_start(*cur)) {
         val_incr();
@@ -5977,10 +5998,9 @@ fail_character_obj_sep: return_err(cur, UNEXPECTED_CHARACTER, MSG_OBJ_SEP);
 fail_character_obj_end: return_err(cur, UNEXPECTED_CHARACTER, MSG_OBJ_END);
 fail_comment:           return_err(cur, INVALID_COMMENT, MSG_COMMENT);
 fail_garbage:           return_err(cur, UNEXPECTED_CONTENT, MSG_GARBAGE);
-fail_depth:             return_err(cur, DEPTH, MSG_DEPTH);
+fail_depth:             return_err(cur - 1, DEPTH, MSG_DEPTH);
 
 #undef val_incr
-#undef return_err
 }
 
 /** Read JSON document (accept all style, but optimized for pretty). */
@@ -5988,20 +6008,6 @@ static_noinline yyjson_doc *read_root_pretty(u8 *hdr, u8 *cur, u8 *eof,
                                              yyjson_alc alc,
                                              yyjson_read_flag flg,
                                              yyjson_read_err *err) {
-#define return_err(_pos, _code, _msg) do { \
-    if (is_truncated_end(hdr, _pos, eof, YYJSON_READ_ERROR_##_code, flg)) { \
-        err->pos = (usize)(eof - hdr); \
-        err->code = YYJSON_READ_ERROR_UNEXPECTED_END; \
-        err->msg = MSG_NOT_END; \
-    } else { \
-        err->pos = (usize)(_pos - hdr); \
-        err->code = YYJSON_READ_ERROR_##_code; \
-        err->msg = _msg; \
-    } \
-    if (val_hdr) alc.free(alc.ctx, val_hdr); \
-    return NULL; \
-} while (false)
-
 #define val_incr() do { \
     val++; \
     if (unlikely(val >= val_end)) { \
@@ -6166,8 +6172,9 @@ arr_val_read:
         goto fail_string;
     }
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto arr_val_begin;
+        if (skip_trivia_item(&cur, eof, flg, ']')) goto arr_val_begin;
         if (cur == eof) goto fail_comment;
+        if (*cur == ',') goto fail_trailing_comma;
     }
     goto fail_character_val;
 
@@ -6270,8 +6277,9 @@ obj_key_begin:
     /* skip trivia before reading an unquoted key: the lead byte of a
        non-ASCII whitespace (e.g. U+00A0) is also an identifier start */
     if (has_allow(TRIVIA) && char_is_trivia(*cur)) {
-        if (skip_trivia(&cur, eof, flg)) goto obj_key_begin;
+        if (skip_trivia_item(&cur, eof, flg, '}')) goto obj_key_begin;
         if (cur == eof) goto fail_comment;
+        if (*cur == ',') goto fail_trailing_comma;
     }
     if (has_allow(UNQUOTED_KEY) && char_is_id_start(*cur)) {
         val_incr();
@@ -6447,11 +6455,12 @@ fail_character_obj_sep: return_err(cur, UNEXPECTED_CHARACTER, MSG_OBJ_SEP);
 fail_character_obj_end: return_err(cur, UNEXPECTED_CHARACTER, MSG_OBJ_END);
 fail_comment:           return_err(cur, INVALID_COMMENT, MSG_COMMENT);
 fail_garbage:           return_err(cur, UNEXPECTED_CONTENT, MSG_GARBAGE);
-fail_depth:             return_err(cur, DEPTH, MSG_DEPTH);
+fail_depth:             return_err(cur - 1, DEPTH, MSG_DEPTH);
 
 #undef val_incr
-#undef return_err
 }
+
+#undef return_err
 
 
 
@@ -6568,7 +6577,7 @@ yyjson_doc *yyjson_read_file(const char *path,
     if (unlikely(!path)) return_err(INVALID_PARAMETER, MSG_NULL("path"));
 
     file = fopen_readonly(path);
-    if (unlikely(!file)) return_err(FILE_OPEN, MSG_FREAD);
+    if (unlikely(!file)) return_err(FILE_OPEN, MSG_FOPEN);
 
     doc = yyjson_read_fp(file, flg, alc_ptr, err);
     fclose(file);
@@ -6695,7 +6704,7 @@ const char *yyjson_read_number(const char *dat,
                                const yyjson_alc *alc,
                                yyjson_read_err *err) {
 #define return_err(_pos, _code, _msg) do { \
-    err->pos = _pos > hdr ? (usize)(_pos - hdr) : 0; \
+    err->pos = (usize)(_pos); \
     err->msg = _msg; \
     err->code = YYJSON_READ_ERROR_##_code; \
     return NULL; \
@@ -6706,6 +6715,8 @@ const char *yyjson_read_number(const char *dat,
     u8 *raw_ptr = raw_end;
     u8 **pre = &raw_ptr; /* previous raw end pointer */
     const char *msg;
+    usize num_len;
+    bool suc;
     yyjson_read_err tmp_err;
 
 #if YYJSON_DISABLE_FAST_FP_CONV
@@ -6716,15 +6727,18 @@ const char *yyjson_read_number(const char *dat,
     if (!err) err = &tmp_err;
     memset(err, 0, sizeof(*err));
     if (unlikely(!dat)) {
-        return_err(cur, INVALID_PARAMETER, MSG_NULL("dat"));
+        return_err(0, INVALID_PARAMETER, MSG_NULL("dat"));
     }
     if (unlikely(!val)) {
-        return_err(cur, INVALID_PARAMETER, MSG_NULL("val"));
+        return_err(0, INVALID_PARAMETER, MSG_NULL("val"));
     }
 
 #if YYJSON_DISABLE_FAST_FP_CONV
     if (!alc) alc = &YYJSON_DEFAULT_ALC;
     dat_len = strlen(dat);
+    if (unlikely(dat_len > USIZE_MAX - YYJSON_DOM_PADDING_SIZE)) {
+        return_err(0, MEMORY_ALLOCATION, MSG_ALLOC);
+    }
     if (dat_len + YYJSON_DOM_PADDING_SIZE <= sizeof(buf)) {
         hdr = buf;
         cur = hdr;
@@ -6732,27 +6746,21 @@ const char *yyjson_read_number(const char *dat,
         hdr = (u8 *)alc->malloc(alc->ctx, dat_len + YYJSON_DOM_PADDING_SIZE);
         cur = hdr;
         if (unlikely(!hdr)) {
-            return_err(cur, MEMORY_ALLOCATION, MSG_ALLOC);
+            return_err(0, MEMORY_ALLOCATION, MSG_ALLOC);
         }
     }
     memcpy(hdr, dat, dat_len);
     memset(hdr + dat_len, 0, YYJSON_DOM_PADDING_SIZE);
 #endif
 
+    suc = read_num(&cur, pre, flg, val, &msg);
+    num_len = (usize)(cur - hdr);
 #if YYJSON_DISABLE_FAST_FP_CONV
-    if (!read_num(&cur, pre, flg, val, &msg)) {
-        if (hdr != buf) alc->free(alc->ctx, hdr);
-        return_err(cur, INVALID_NUMBER, msg);
-    }
     if (hdr != buf) alc->free(alc->ctx, hdr);
-    if (yyjson_is_raw(val)) val->uni.str = dat;
-    return dat + (cur - hdr);
-#else
-    if (!read_num(&cur, pre, flg, val, &msg)) {
-        return_err(cur, INVALID_NUMBER, msg);
-    }
-    return (const char *)cur;
+    if (suc && yyjson_is_raw(val)) val->uni.str = dat;
 #endif
+    if (!suc) return_err(num_len, INVALID_NUMBER, msg);
+    return dat + num_len;
 
 #undef return_err
 }
@@ -6911,7 +6919,7 @@ yyjson_doc *yyjson_incr_read(yyjson_incr_state *state, size_t len,
 
 #define check_maybe_truncated_number() do { \
     if (unlikely(cur >= end)) { \
-        if (unlikely(cur > state->cur + INCR_NUM_MAX_LEN)) { \
+        if (unlikely((usize)(cur - state->cur) > INCR_NUM_MAX_LEN)) { \
             msg = "number length limit exceeded"; \
             goto fail_number; \
         } \
@@ -7407,7 +7415,7 @@ fail_character_obj_key: return_err(cur, UNEXPECTED_CHARACTER, MSG_OBJ_KEY);
 fail_character_obj_sep: return_err(cur, UNEXPECTED_CHARACTER, MSG_OBJ_SEP);
 fail_character_obj_end: return_err(cur, UNEXPECTED_CHARACTER, MSG_OBJ_END);
 fail_garbage:           return_err(cur, UNEXPECTED_CONTENT, MSG_GARBAGE);
-fail_depth:             return_err(cur, DEPTH, MSG_DEPTH);
+fail_depth:             return_err(cur - 1, DEPTH, MSG_DEPTH);
 
 #undef val_incr
 #undef return_err

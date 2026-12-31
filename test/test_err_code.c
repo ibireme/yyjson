@@ -342,6 +342,81 @@ static void test_read_err_code(void) {
 #endif
     }
 
+#if !YYJSON_DISABLE_NON_STANDARD
+    // Truncated input with individual extensions enabled.
+    {
+        const struct {
+            const char *str;
+            yyjson_read_flag flg;
+        } cases[] = {
+            { "[1]/", YYJSON_READ_ALLOW_COMMENTS },
+            { "[.", YYJSON_READ_ALLOW_EXT_NUMBER },
+            { "-.", YYJSON_READ_ALLOW_EXT_NUMBER },
+            { "\"\\x", YYJSON_READ_ALLOW_EXT_ESCAPE },
+            { "{\"a\\x4", YYJSON_READ_ALLOW_EXT_ESCAPE },
+            { "[1,\xC2", YYJSON_READ_ALLOW_EXT_WHITESPACE },
+            { "[1]\xE2\x80", YYJSON_READ_ALLOW_EXT_WHITESPACE }
+        };
+        for (usize i = 0; i < yy_nelems(cases); i++) {
+            str = cases[i].str;
+            len = strlen(str);
+            memset(&err, -1, sizeof(err));
+            yy_assert(!yyjson_read_opts((char *)str, len, cases[i].flg,
+                                        NULL, &err));
+            yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
+            yy_assert(err.pos == len);
+        }
+    }
+#endif
+
+    // A negative exponent can bring an overflowing number back into range.
+    {
+        yyjson_doc *doc;
+        buf[0] = '[';
+        len = 1 + 313;
+        memset(buf + 1, '9', len - 1);
+        memcpy(buf + len, "e-312]", 7);
+        memset(&err, -1, sizeof(err));
+        yy_assert(!yyjson_read_opts(buf, len, 0, NULL, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
+        yy_assert(err.pos == len);
+        // The exponent can also be incomplete, e.g. e-3 instead of e-312.
+        memset(&err, -1, sizeof(err));
+        yy_assert(!yyjson_read_opts(buf, len + 3, 0, NULL, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_UNEXPECTED_END);
+        yy_assert(err.pos == len + 3);
+        memset(&err, -1, sizeof(err));
+        doc = yyjson_read_opts(buf, len + 6, 0, NULL, &err);
+        yy_assert(doc);
+        yy_assert(yyjson_get_real(yyjson_arr_get_first(doc->root)) == 10.0);
+        yyjson_doc_free(doc);
+
+#if !YYJSON_DISABLE_INCR_READER
+        yyjson_incr_state *state = yyjson_incr_new(buf, len + 6, 0, NULL);
+        yy_assert(state);
+        memset(&err, -1, sizeof(err));
+        yy_assert(!yyjson_incr_read(state, len, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_MORE);
+        memset(&err, -1, sizeof(err));
+        doc = yyjson_incr_read(state, len + 6, &err);
+        yy_assert(doc);
+        yyjson_doc_free(doc);
+        yyjson_incr_free(state);
+#endif
+
+        // A nonnegative exponent or a delimiter makes overflow final.
+        buf[len + 1] = '0';
+        memset(&err, -1, sizeof(err));
+        yy_assert(!yyjson_read_opts(buf, len + 2, 0, NULL, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_NUMBER);
+        yy_assert(err.pos == 1);
+        buf[len] = ']';
+        memset(&err, -1, sizeof(err));
+        yy_assert(!yyjson_read_opts(buf, len + 1, 0, NULL, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_NUMBER);
+        yy_assert(err.pos == 1);
+    }
+
     // test truncated JSON
     const char *valid_jsons[] = {
         "[0]",
@@ -466,6 +541,21 @@ static void test_read_err_code(void) {
     // -------------------------------------------------------------------------
     // Invalid comment, such as unclosed multi-line comment.
 #if !YYJSON_DISABLE_NON_STANDARD
+    // A comma inside a comment is not the trailing comma.
+    str = "[1, /* , */ ]";
+    memset(&err, -1, sizeof(err));
+    yy_assert(!yyjson_read_opts((char *)str, strlen(str),
+                                YYJSON_READ_ALLOW_COMMENTS, NULL, &err));
+    yy_assert(err.code == YYJSON_READ_ERROR_JSON_STRUCTURE);
+    yy_assert(err.pos == 2);
+
+    str = "{\n  \"k\": 1, // ,\n}";
+    memset(&err, -1, sizeof(err));
+    yy_assert(!yyjson_read_opts((char *)str, strlen(str),
+                                YYJSON_READ_ALLOW_COMMENTS, NULL, &err));
+    yy_assert(err.code == YYJSON_READ_ERROR_JSON_STRUCTURE);
+    yy_assert(err.pos == 10);
+
     str = "[123]/*";
     //          ^ unclosed multiline comment
     memset(&err, -1, sizeof(err));
@@ -523,27 +613,42 @@ static void test_read_err_code(void) {
     yy_assert(err.code == YYJSON_READ_ERROR_INVALID_NUMBER);
     yy_assert(err.pos == 5);
 
+    str = "[1e]";
+    memset(&err, -1, sizeof(err));
+    yy_assert(!yyjson_read_opts((char *)str, strlen(str), 0, NULL, &err));
+    yy_assert(err.code == YYJSON_READ_ERROR_INVALID_NUMBER);
+    yy_assert(!strcmp(err.msg, "no digit after exponent"));
+    yy_assert(err.pos == 3);
+
 #if !YYJSON_DISABLE_NON_STANDARD
-    // invalid hex number error position must match read_num_raw()
+    // Extended numbers should report the same error in raw mode.
     {
-        const char *hex_inputs[] = { "0x", "-0x", "+0x", "0xz" };
-        const yyjson_read_code hex_codes[] = {
-            YYJSON_READ_ERROR_UNEXPECTED_END,
-            YYJSON_READ_ERROR_UNEXPECTED_END,
-            YYJSON_READ_ERROR_UNEXPECTED_END,
-            YYJSON_READ_ERROR_INVALID_NUMBER
+        const struct {
+            const char *str;
+            yyjson_read_code code;
+            usize pos;
+        } cases[] = {
+            { "0x",    YYJSON_READ_ERROR_UNEXPECTED_END, 2 },
+            { "-0x",   YYJSON_READ_ERROR_UNEXPECTED_END, 3 },
+            { "+0x",   YYJSON_READ_ERROR_UNEXPECTED_END, 3 },
+            { "0xz",   YYJSON_READ_ERROR_INVALID_NUMBER, 2 },
+            { "-.",    YYJSON_READ_ERROR_UNEXPECTED_END, 2 },
+            { ".a",    YYJSON_READ_ERROR_INVALID_NUMBER, 1 },
+            { "[.-1]", YYJSON_READ_ERROR_INVALID_NUMBER, 2 },
+            { ".I",    YYJSON_READ_ERROR_INVALID_NUMBER, 1 },
+            { "1e-In", YYJSON_READ_ERROR_INVALID_NUMBER, 3 }
         };
-        const usize hex_pos[] = { 2, 3, 3, 2 };
-        for (usize i = 0; i < yy_nelems(hex_inputs); i++) {
-            yyjson_read_flag flg = YYJSON_READ_ALLOW_EXT_NUMBER;
-            for (int raw = 0; raw < 2; raw++) {
-                if (raw) flg |= YYJSON_READ_NUMBER_AS_RAW;
-                str = hex_inputs[i];
+        for (usize i = 0; i < yy_nelems(cases); i++) {
+            str = cases[i].str;
+            len = strlen(str);
+            for (int mask = 0; mask < 4; mask++) {
+                yyjson_read_flag flg = YYJSON_READ_ALLOW_EXT_NUMBER;
+                if (mask & 1) flg |= YYJSON_READ_NUMBER_AS_RAW;
+                if (mask & 2) flg |= YYJSON_READ_ALLOW_INF_AND_NAN;
                 memset(&err, -1, sizeof(err));
-                yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str),
-                                                 flg, NULL, &err));
-                yy_assert(err.code == hex_codes[i]);
-                yy_assert(err.pos == hex_pos[i]);
+                yy_assert(!yyjson_read_opts((char *)str, len, flg, NULL, &err));
+                yy_assert(err.code == cases[i].code);
+                yy_assert(err.pos == cases[i].pos);
             }
         }
     }
@@ -564,10 +669,12 @@ static void test_read_err_code(void) {
 
     // lone low surrogate at end is invalid, not truncated
     str = "\"\\uDC00";
-    memset(&err, -1, sizeof(err));
-    yyjson_doc_free(yyjson_read_opts((char *)str, strlen(str), 0, NULL, &err));
-    yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
-    yy_assert(err.pos == 1);
+    for (len = 5; len <= 7; len++) {
+        memset(&err, -1, sizeof(err));
+        yy_assert(!yyjson_read_opts((char *)str, len, 0, NULL, &err));
+        yy_assert(err.code == YYJSON_READ_ERROR_INVALID_STRING);
+        yy_assert(err.pos == 1);
+    }
 
     str = "\"\\uDFFF\\uDC0";
     memset(&err, -1, sizeof(err));
@@ -784,6 +891,7 @@ static void test_read_err_code(void) {
     memset(&err, -1, sizeof(err));
     yyjson_doc_free(yyjson_read_file(str, 0, NULL, &err));
     yy_assert(err.code == YYJSON_READ_ERROR_FILE_OPEN);
+    yy_assert(!strcmp(err.msg, "failed to open file"));
     yy_assert(err.pos == 0);
 
     // Failed to parse a file.
@@ -809,12 +917,13 @@ static void test_read_err_code(void) {
         memset(&err, -1, sizeof(err));
         yyjson_doc_free(yyjson_read_opts(json, n * 2 + 1, 0, NULL, &err));
         yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
+        yy_assert(err.pos == n - 1);
 
         // depth exceeded at input end must not be reported as UNEXPECTED_END
         memset(&err, -1, sizeof(err));
         yy_assert(yyjson_read_opts(json, n, 0, NULL, &err) == NULL);
         yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
-        yy_assert(err.pos == n);
+        yy_assert(err.pos == n - 1);
 
         // pretty path at input end
         {
@@ -827,7 +936,7 @@ static void test_read_err_code(void) {
             memset(&err, -1, sizeof(err));
             yy_assert(yyjson_read_opts(pjson, n + 2, 0, NULL, &err) == NULL);
             yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
-            yy_assert(err.pos == n + 2);
+            yy_assert(err.pos == n + 1);
             free(pjson);
         }
 
@@ -839,7 +948,7 @@ static void test_read_err_code(void) {
             memset(&err, -1, sizeof(err));
             yy_assert(yyjson_incr_read(state, n, &err) == NULL);
             yy_assert(err.code == YYJSON_READ_ERROR_DEPTH);
-            yy_assert(err.pos == n);
+            yy_assert(err.pos == n - 1);
             yyjson_incr_free(state);
         }
 #endif

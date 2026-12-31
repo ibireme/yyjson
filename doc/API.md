@@ -324,7 +324,7 @@ The complete list of error codes (`yyjson_read_code`):
 | 2 | `YYJSON_READ_ERROR_MEMORY_ALLOCATION` | Memory allocation failure. |
 | 3 | `YYJSON_READ_ERROR_EMPTY_CONTENT` | Input JSON string is empty. |
 | 4 | `YYJSON_READ_ERROR_UNEXPECTED_CONTENT` | Unexpected content after document end, such as `[123]abc`. |
-| 5 | `YYJSON_READ_ERROR_UNEXPECTED_END` | Unexpected end of input; the parsed part is valid, such as `[123`. |
+| 5 | `YYJSON_READ_ERROR_UNEXPECTED_END` | Unexpected end of input, such as `[123`. |
 | 6 | `YYJSON_READ_ERROR_UNEXPECTED_CHARACTER` | Unexpected character inside the document, such as `[abc]`. |
 | 7 | `YYJSON_READ_ERROR_JSON_STRUCTURE` | Invalid JSON structure, such as `[1,]`. |
 | 8 | `YYJSON_READ_ERROR_INVALID_COMMENT` | Invalid comment (deprecated, mapped to `UNEXPECTED_END`). |

@@ -1002,7 +1002,7 @@ static void test_sr_surrogate(void) {
     static const struct { const char *json, *msg; } cases[] = {
         { "\"\\ud800\"", "no low surrogate in string" },
         { "\"\\ud800x\"", "no low surrogate in string" },
-        { "\"\\udc00\"", "invalid high surrogate in string" },
+        { "\"\\udc00\"", "unexpected low surrogate in string" },
         { "\"\\ud800\\u0041\"", "invalid low surrogate in string" },
         { "\"a\\q\"", "invalid escape sequence in string" },
     };
