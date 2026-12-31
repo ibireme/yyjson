@@ -3400,10 +3400,71 @@ static void test_ptr_get_type(void) {
     yyjson_doc_free(doc);
 }
 
+static void test_ptr_put_oom(void) {
+    static const struct {
+        const char *src;
+        const char *ptr;
+        bool create_parent;
+        bool use_set;
+    } cases[] = {
+        { NULL, "/a", true, false },
+        { NULL, "/a", true, true },
+        { "{}", "/a", false, false },
+        { "{}", "/a", false, true },
+        { "[]", "/-/a", true, false },
+    };
+    size_t i;
+
+    for (i = 0; i < yy_nelems(cases); i++) {
+        char buf[2048];
+        yyjson_alc alc;
+        yyjson_mut_doc *doc;
+        yyjson_mut_val *val;
+        yyjson_ptr_ctx ctx;
+        yyjson_ptr_err err;
+        bool suc;
+
+        yy_assert(yyjson_alc_pool_init(&alc, buf, sizeof(buf)));
+        doc = yyjson_mut_doc_new(&alc);
+        yy_assert(doc);
+        val = yyjson_mut_int(doc, 1);
+        yy_assert(val);
+        if (cases[i].src) {
+            yyjson_doc *idoc = yyjson_read(cases[i].src, strlen(cases[i].src), 0);
+            yy_assert(idoc);
+            yyjson_mut_doc_set_root(doc, yyjson_val_mut_copy(doc, yyjson_doc_get_root(idoc)));
+            yyjson_doc_free(idoc);
+        }
+
+        /* Force ptr_new_key() to fail on string pool allocation. */
+        yy_assert(yyjson_mut_doc_set_str_pool_size(doc, sizeof(buf)));
+        memset(&ctx, -1, sizeof(ctx));
+        memset(&err, -1, sizeof(err));
+        if (cases[i].use_set) {
+            suc = yyjson_mut_doc_ptr_setx(doc, cases[i].ptr, strlen(cases[i].ptr),
+                                          val, cases[i].create_parent, &ctx, &err);
+        } else {
+            suc = yyjson_mut_doc_ptr_addx(doc, cases[i].ptr, strlen(cases[i].ptr),
+                                          val, cases[i].create_parent, &ctx, &err);
+        }
+
+        yy_assert(!suc);
+        yy_assert(err.code == YYJSON_PTR_ERR_MEMORY_ALLOCATION);
+        yy_assert(ctx.ctn == NULL && ctx.pre == NULL && ctx.old == NULL);
+        if (cases[i].src) {
+            assert_mut_doc_eq(doc, cases[i].src);
+        } else {
+            yy_assert(yyjson_mut_doc_get_root(doc) == NULL);
+        }
+        yyjson_mut_doc_free(doc);
+    }
+}
+
 yy_test_case(test_json_pointer) {
     test_spec();
     test_ptr_get();
     test_ptr_put();
+    test_ptr_put_oom();
     test_ptr_ctx();
     test_ptr_get_type();
 }

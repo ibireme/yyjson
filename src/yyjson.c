@@ -11152,7 +11152,6 @@ bool unsafe_yyjson_mut_ptr_putx(
     /* JSON pointer is resolved, insert or replace target value */
     ctn_len = unsafe_yyjson_get_len(ctn);
     if (ctn_type == YYJSON_TYPE_OBJ) {
-        if (ctx) ctx->ctn = ctn;
         if (!val || insert_new) {
             /* insert new key-value pair */
             key = ptr_new_key(token, token_len, esc, doc);
@@ -11170,6 +11169,7 @@ bool unsafe_yyjson_mut_ptr_putx(
             if (ctx) ctx->pre = pre;
             if (ctx) ctx->old = val;
         }
+        if (ctx) ctx->ctn = ctn;
     } else {
         /* array */
         if (ctx && (val || idx_is_last)) ctx->ctn = ctn;
