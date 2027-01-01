@@ -2674,13 +2674,13 @@ static const yyjson_alc PRIV_ALC = {
 // Read with custom allocator
 yyjson_doc *doc = yyjson_read_opts(dat, len, 0, &PRIV_ALC, NULL);
 ...
-yyjson_doc_free(doc);
 
 // Write with custom allocator
-yyjson_alc *alc = &PRIV_ALC;
+const yyjson_alc *alc = &PRIV_ALC;
 char *json = yyjson_write_opts(doc, 0, alc, NULL, NULL);
 ...
 alc->free(alc->ctx, json);
+yyjson_doc_free(doc);
 
 ```
 
